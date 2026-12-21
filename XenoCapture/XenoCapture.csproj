@@ -32,6 +32,8 @@
     <EmbeddedResource Include="Shaders\PreviewVertex.cso" LogicalName="XenoCapture.Preview.Vertex" />
     <EmbeddedResource Include="Shaders\PreviewPixel.cso" LogicalName="XenoCapture.Preview.Pixel" />
     <EmbeddedResource Include="Shaders\PreviewAiPixel.cso" LogicalName="XenoCapture.Preview.AiPixel" />
+    <EmbeddedResource Include="Shaders\PreviewHud.cso" LogicalName="XenoCapture.Preview.Hud" />
+    <EmbeddedResource Include="Shaders\PreviewAiHud.cso" LogicalName="XenoCapture.Preview.AiHud" />
     <EmbeddedResource Include="Shaders\RecordingScale.cso" LogicalName="XenoCapture.Recording.Scale" />
     <EmbeddedResource Include="Shaders\FrameDownsample.cso" LogicalName="XenoCapture.Frame.Downsample" />
     <EmbeddedResource Include="Shaders\FrameCompare.cso" LogicalName="XenoCapture.Frame.Compare" />
@@ -39,13 +41,67 @@
     <EmbeddedResource Include="Shaders\FramePredict.cso" LogicalName="XenoCapture.Frame.Predict" />
     <EmbeddedResource Include="Shaders\FrameHardware.cso" LogicalName="XenoCapture.Frame.Hardware" />
     <EmbeddedResource Include="Shaders\FrameSynthesize.cso" LogicalName="XenoCapture.Frame.Synthesize" />
+    <EmbeddedResource Include="Shaders\FramePan.cso" LogicalName="XenoCapture.Frame.Pan" />
     <EmbeddedResource Include="Shaders\FrameSynthesizeSlow.cso" LogicalName="XenoCapture.Frame.SynthesizeSlow" />
+    <EmbeddedResource Include="Shaders\FrameRifeDetail.cso" LogicalName="XenoCapture.Frame.RifeDetail" />
   </ItemGroup>
   <ItemGroup>
     <Content Include="Native\bin\XenoGpuBridge.dll" Link="gpu\XenoGpuBridge.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <Content Include="ThirdParty\RTXVideo\nvngx_vsr.dll" Link="gpu\nvngx_vsr.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <Content Include="ThirdParty\RTXVideo\NVIDIA_RTX_Video_SDK_License.pdf" Link="gpu\NVIDIA_RTX_Video_SDK_License.pdf" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
+  <ItemGroup Condition="Exists('Native/bin/dlss/XenoDlssBridge.dll')">
+    <Content Include="Native\bin\dlss\XenoDlssBridge.dll;Native\bin\dlss\nvngx_dlss.dll;Native\bin\dlss\nvngx_dlssg.dll;Native\bin\dlss\NVIDIA_DLSS_LICENSE.txt"
+             Link="gpu\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+  <ItemGroup Condition="Exists('Native/bin/vfg/XenoVfgBridge.dll')">
+    <Content Include="Native\bin\vfg\nvngx_vsr.dll;Native\bin\vfg\nvVFXVideoSuperRes.dll"
+             Condition="Exists('Native/bin/vfg/nvVFXVideoSuperRes.dll')"
+             Link="gpu\vfg\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <Content Include="Native\bin\vfg\XenoVfgBridge.dll;Native\bin\vfg\cudart64_12.dll;Native\bin\vfg\NVCVImage.dll;Native\bin\vfg\nvngxruntime.dll;Native\bin\vfg\NVVideoEffects.dll;Native\bin\vfg\nvVFXVideoFrameGeneration.dll;Native\bin\vfg\*.pdf;Native\bin\vfg\THIRD_PARTY.md;Native\bin\vfg\ThirdPartyLicenses_VFX_SDK.txt"
+             Link="gpu\vfg\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+  <Target Name="EmbedVfgBridgeHash" BeforeTargets="GetAssemblyAttributes" Condition="Exists('Native/bin/vfg/XenoVfgBridge.dll')">
+    <GetFileHash Files="$(MSBuildProjectDirectory)/Native/bin/vfg/XenoVfgBridge.dll" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="XenoVfgBridgeSha256" />
+    </GetFileHash>
+    <ItemGroup>
+      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>XenoVfgBridgeSha256</_Parameter1>
+        <_Parameter2>$(XenoVfgBridgeSha256)</_Parameter2>
+      </AssemblyAttribute>
+    </ItemGroup>
+  </Target>
+  <ItemGroup Condition="Exists('Native/bin/rife/XenoRifeBridge.dll')">
+    <Content Include="Native\bin\rife\XenoRifeBridge.dll;Native\bin\rife\DirectML.dll;Native\bin\rife\onnxruntime.dll;Native\bin\rife\onnxruntime_providers_shared.dll;Native\bin\rife\rife_v4.26.onnx;Native\bin\rife\rife_v4.22_lite.onnx;Native\bin\rife\*-LICENSE.txt;Native\bin\rife\*-NOTICES.txt"
+             Link="gpu\rife\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+  <Target Name="EmbedRifeBridgeHash" BeforeTargets="GetAssemblyAttributes" Condition="Exists('Native/bin/rife/XenoRifeBridge.dll')">
+    <GetFileHash Files="$(MSBuildProjectDirectory)/Native/bin/rife/XenoRifeBridge.dll" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="XenoRifeBridgeSha256" />
+    </GetFileHash>
+    <ItemGroup>
+      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>XenoRifeBridgeSha256</_Parameter1>
+        <_Parameter2>$(XenoRifeBridgeSha256)</_Parameter2>
+      </AssemblyAttribute>
+    </ItemGroup>
+  </Target>
+  <Target Name="EmbedDlssBridgeHash" BeforeTargets="GetAssemblyAttributes" Condition="Exists('Native/bin/dlss/XenoDlssBridge.dll')">
+    <GetFileHash Files="$(MSBuildProjectDirectory)/Native/bin/dlss/XenoDlssBridge.dll" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="XenoDlssBridgeSha256" />
+    </GetFileHash>
+    <ItemGroup>
+      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>XenoDlssBridgeSha256</_Parameter1>
+        <_Parameter2>$(XenoDlssBridgeSha256)</_Parameter2>
+      </AssemblyAttribute>
+    </ItemGroup>
+  </Target>
   <Target Name="RequireServicedRuntime" AfterTargets="ProcessFrameworkReferences">
     <Error Condition="('%(RuntimeFramework.FrameworkName)' == 'Microsoft.NETCore.App' or '%(RuntimeFramework.FrameworkName)' == 'Microsoft.WindowsDesktop.App') and '%(RuntimeFramework.Version)' != '' and $([MSBuild]::VersionLessThan('%(RuntimeFramework.Version)', '$(MinimumRuntimePatch)'))"
            Text="Xeno Capture requires .NET $(MinimumRuntimePatch) or later. Update the .NET SDK or remove the older runtime override." />

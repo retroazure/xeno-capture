@@ -85,7 +85,7 @@ public partial class MainWindow
         fullscreen = window;
         FullscreenButton.Content = window == null ? "Fullscreen ⛶" : "Exit fullscreen";
         FullscreenButton.ToolTip = window == null
-            ? "Fullscreen preview (F11). Hover the top-right corner to exit."
+            ? "Fullscreen preview (F11). Hover the top center or top-right corner for window controls."
             : "Return the preview to this window";
     }
 
@@ -102,6 +102,7 @@ public partial class MainWindow
                 return;
             }
             if (!Connected || !sessions.Active || closing || Interlocked.Read(ref lastFrameAt) == 0) return;
+            HideWindowDock(this, EventArgs.Empty);
             PlayCue(InterfaceCue.Tap);
             int session = sessions.Generation;
             await embeddedPreview.SuspendAsync();
@@ -149,7 +150,7 @@ public partial class MainWindow
             SetFullscreenWindow(playWindow);
             playWindow.PreviewKeyDown += async (_, e) =>
             {
-                if (e.Key is Key.Escape or Key.F11) { e.Handled = true; await RunUi(ToggleFullscreen); }
+                if (e.Key is Key.Escape or Key.F11) { e.Handled = true; if (!e.IsRepeat) await RunUi(ToggleFullscreen); }
             };
             playWindow.Closed += (_, _) =>
             {
@@ -178,5 +179,11 @@ public partial class MainWindow
         }
         finally { fullscreenTransition = false; }
     }
-    async void OnKeyDown(object sender, System.Windows.Input.KeyEventArgs e) { if (e.Key == Key.F11) { e.Handled = true; await RunUi(ToggleFullscreen); } }
+    async void OnKeyDown(object sender, KeyEventArgs e)
+    {
+        if (DismissWindowDock(e)) return;
+        if (e.Key != Key.F11) return;
+        e.Handled = true;
+        if (!e.IsRepeat) await RunUi(ToggleFullscreen);
+    }
 }

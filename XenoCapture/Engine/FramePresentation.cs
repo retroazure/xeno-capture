@@ -4,7 +4,15 @@ using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
 namespace XenoCapture.Engine;
-internal enum FrameGenerationMode { Off, Adaptive2x, Adaptive3x, Adaptive4x, Predictive60, Predictive120, Predictive180, RecoverGaps }
+internal enum FrameGenerationMode
+{
+    Off, Adaptive2x, Adaptive3x, Adaptive4x,
+    // IDs 4–7 remain reserved for old settings and diagnostic playback.
+    Predictive60, Predictive120, Predictive180, RecoverGaps,
+    Adaptive5x = 8, Adaptive6x, Adaptive7x, Adaptive8x, Auto, Smooth2x, Rife2x, Rife3x,
+    Dlss2x, Dlss3x, Dlss4x, Dlss6x,
+    Vfg2x, Vfg3x, Vfg4x, Vfg5x, Vfg6x, Vfg7x, Vfg8x, VfgSmooth2x, VfgAuto
+}
 internal enum PresentationKind { Source, Interpolated, Repeated, Predicted }
 internal enum FrameSlotWait { Ready, Interrupted, TimedOut }
 internal readonly record struct PresentedFrame(long Time, long Duration, PresentationKind Kind = PresentationKind.Source);
@@ -60,9 +68,13 @@ internal readonly record struct SourceFramePacing(long Time, long Duration, long
 
 internal struct FullscreenSourceCadence
 {
-    long previousTime, previousDuration, previousGap, expectedArrival;
-    long pendingLatePhase, earlyArrivalPhase;
-    int latePhaseAge, earlyPhaseSamples;
+    const int Warmup = 24;
+    const long StartJitter = 10_000, StopJitter = 4_500;
+    long previousTime, previousDuration, previousArrival;
+    double clockOffset, drift, jitter;
+    int samples, quietIntervals, excursion;
+    long? targetOffset;
+    long previousDesired;
 
     internal static uint RefreshInterval(long duration, double refreshHz)
     {
@@ -72,68 +84,133 @@ internal struct FullscreenSourceCadence
         return whole is >= 2 and <= 4 && Math.Abs(refreshes - whole) <= .05 ? (uint)whole : 0;
     }
 
-    internal static long MaximumHold(double refreshHz) => Math.Min(30_000, (long)(7_500_000 / refreshHz));
+    internal static long MaximumHold(long duration) => Math.Min(80_000, duration / 2);
 
-    internal long Deadline(long time, long duration, long arrival, double refreshHz)
+    internal long Deadline(long time, long duration, long arrival, double refreshHz, bool steady = true)
     {
-        long gap = time - previousTime;
-        bool continuous = previousDuration != 0 && gap >= duration * 3 / 4 && gap <= duration * 5 / 4
-            && Math.Abs(previousDuration - duration) <= duration / 32;
-        // Some capture clocks have a steady step close to their advertised rate.
-        // Keep the nominal step for jitter, bursts and discontinuities.
-        long step = continuous && Math.Abs(gap - duration) <= duration / 16
-            && Math.Abs(gap - previousGap) <= duration / 128 ? gap : duration;
+        if (arrival <= 0 || !SourceFramePacing.HasRefreshHeadroom(refreshHz, duration))
+        {
+            this = default;
+            return arrival;
+        }
+
+        // Measure delivery jitter against the capture timestamps, including
+        // clocks that advance in regular 16 ms steps on a nominal 60 Hz feed.
+        long elapsed = arrival - previousArrival, step = time - previousTime;
+        long phase = arrival - time, budget = MaximumHold(duration);
+        double error = phase - clockOffset;
+        int outside = Math.Abs(error) > budget ? Math.Sign(error) : 0;
+        if (previousArrival == 0 || Math.Abs(duration - previousDuration) > duration / 32
+            || step < duration - duration / 10 || step > duration + duration / 10
+            || elapsed <= 0 || elapsed > 2 * duration || (outside != 0 && outside == excursion))
+        {
+            // A dropped input, changed mode or sustained clock jump invalidates the fit.
+            this = new() { previousTime = time, previousDuration = duration, previousArrival = arrival, clockOffset = phase };
+            return arrival;
+        }
         previousTime = time;
         previousDuration = duration;
-        previousGap = gap;
-        long expected = expectedArrival + step;
-        long error = arrival - expected;
-        if (!continuous || error < -duration / 2 || error > duration)
+        previousArrival = arrival;
+        excursion = outside;
+        samples = Math.Min(samples + 1, Warmup);
+
+        // A single late callback must not move the clock or build a large reserve.
+        if (outside == 0)
         {
-            expectedArrival = arrival;
-            latePhaseAge = 0;
-            earlyPhaseSamples = 0;
+            clockOffset += drift + error / Math.Min(samples + 1, 10);
+            if (samples >= 10) drift += error / 400;
+        }
+        long deviation = Math.Min(budget, Math.Abs(elapsed - step));
+        jitter += (deviation - jitter) / 25;
+        quietIntervals = deviation < StopJitter ? Math.Min(quietIntervals + 1, 3) : 0;
+        if (samples < Warmup || jitter < (targetOffset.HasValue ? StopJitter : StartJitter))
+        {
+            targetOffset = null;
             return arrival;
         }
 
-        long hold = MaximumHold(refreshHz);
-        // Require two comparable late captures before shifting the phase.
-        // Allow one intervening on-time capture for alternating delivery jitter.
-        const long phaseTolerance = 10_000;
-        if (error > phaseTolerance)
+        // Only Steady on a matching display may use more than 2 ms. For alternating
+        // delivery the mean is half a jitter interval early. Add a small margin
+        // and slew the phase instead of following each late callback.
+        long limit = steady && RefreshInterval(duration, refreshHz) != 0 ? budget : Math.Min(20_000, budget);
+        long desired = (long)Math.Round(clockOffset + Math.Min(limit / 2, jitter * .55));
+        // Alternating early/late USB callbacks can move the estimated clock in
+        // opposite directions every frame. Cancel that oscillation in the
+        // estimate without queuing a frame or changing the hold limit.
+        long paired = targetOffset.HasValue ? previousDesired + (desired - previousDesired) / 2 : desired;
+        previousDesired = desired;
+        long target = targetOffset ?? desired;
+        if (quietIntervals >= 3)
         {
-            bool confirmed = latePhaseAge is 1 or 2 && Math.Abs(error - pendingLatePhase) <= phaseTolerance;
-            expectedArrival = confirmed ? arrival : expected;
-            pendingLatePhase = error;
-            latePhaseAge = confirmed ? 0 : 1;
-            earlyPhaseSamples = 0;
-            return arrival;
+            // Once delivery settles, shed up to 0.5 ms per frame and then bypass.
+            target -= 5_000;
+            if (target <= phase)
+            {
+                jitter = 0;
+                targetOffset = null;
+                return arrival;
+            }
         }
-
-        latePhaseAge = latePhaseAge == 1 ? 2 : 0;
-        // Release a hold built up during jitter once the capture has settled
-        // into a consistently earlier phase. Slew the change across frames.
-        const long earlyTolerance = 6_000;
-        if (error < -earlyTolerance)
+        else
         {
-            long phase = arrival - time;
-            earlyPhaseSamples = Math.Abs(phase - earlyArrivalPhase) <= earlyTolerance
-                ? Math.Min(earlyPhaseSamples + 1, 4) : 1;
-            earlyArrivalPhase = phase;
+            long slew = duration / 200;
+            target += Math.Clamp(paired - target, -slew, slew);
         }
-        else earlyPhaseSamples = 0;
-
-        long correction = error > 0 ? error : error / 32;
-        if (earlyPhaseSamples >= 4) correction = Math.Max(error, -5_000);
-        expectedArrival = expected + correction;
-        return arrival + Math.Clamp(expectedArrival - arrival, 0, hold);
+        targetOffset = target;
+        return arrival + Math.Clamp(target - phase, 0, limit);
     }
 }
 
 internal static class FrameGenerationPolicy
 {
+    internal const int MaximumMultiplier = 8;
+    internal static ReadOnlySpan<FrameGenerationMode> Choices =>
+    [
+        FrameGenerationMode.Off, FrameGenerationMode.Adaptive2x, FrameGenerationMode.Adaptive3x,
+        FrameGenerationMode.Adaptive4x, FrameGenerationMode.Adaptive5x, FrameGenerationMode.Adaptive6x,
+        FrameGenerationMode.Adaptive7x, FrameGenerationMode.Adaptive8x, FrameGenerationMode.Auto, FrameGenerationMode.Smooth2x,
+        FrameGenerationMode.Rife2x, FrameGenerationMode.Rife3x,
+        FrameGenerationMode.Dlss2x, FrameGenerationMode.Dlss3x, FrameGenerationMode.Dlss4x, FrameGenerationMode.Dlss6x,
+        FrameGenerationMode.Vfg2x, FrameGenerationMode.Vfg3x, FrameGenerationMode.Vfg4x,
+        FrameGenerationMode.Vfg5x, FrameGenerationMode.Vfg6x, FrameGenerationMode.Vfg7x,
+        FrameGenerationMode.Vfg8x, FrameGenerationMode.VfgSmooth2x, FrameGenerationMode.VfgAuto
+    ];
+    internal static int SelectionIndex(FrameGenerationMode mode) => Math.Max(0, Choices.IndexOf(mode));
+    internal static FrameGenerationMode FromSelection(int index) =>
+        (uint)index < Choices.Length ? Choices[index] : FrameGenerationMode.Off;
+
     internal static int Multiplier(FrameGenerationMode mode) => mode switch
-    { FrameGenerationMode.Adaptive2x => 2, FrameGenerationMode.Adaptive3x => 3, FrameGenerationMode.Adaptive4x => 4, _ => 1 };
+    {
+        FrameGenerationMode.Auto or FrameGenerationMode.Smooth2x or FrameGenerationMode.Rife2x or FrameGenerationMode.Dlss2x => 2,
+        FrameGenerationMode.Rife3x or FrameGenerationMode.Dlss3x => 3,
+        FrameGenerationMode.Dlss4x => 4,
+        FrameGenerationMode.Dlss6x => 6,
+        >= FrameGenerationMode.Vfg2x and <= FrameGenerationMode.Vfg8x => mode - FrameGenerationMode.Vfg2x + 2,
+        FrameGenerationMode.VfgSmooth2x or FrameGenerationMode.VfgAuto => 2,
+        _ => SelectionIndex(mode) + 1
+    };
+    internal static bool UsesVfg(FrameGenerationMode mode) => mode is >= FrameGenerationMode.Vfg2x and <= FrameGenerationMode.VfgAuto;
+    internal static bool IsSmooth(FrameGenerationMode mode) => mode is FrameGenerationMode.Smooth2x or FrameGenerationMode.VfgSmooth2x;
+    internal static bool UsesDlss(FrameGenerationMode mode) => mode is >= FrameGenerationMode.Dlss2x and <= FrameGenerationMode.Dlss6x;
+
+    internal static int FitDisplay(long period, double refreshHz, int ceiling = MaximumMultiplier)
+    {
+        double slots = period * refreshHz / 10_000_000;
+        int best = 1;
+        for (int factor = ceiling; factor >= 2; --factor)
+        {
+            double refreshes = slots / factor;
+            if (refreshes < .99) continue;
+            if (best == 1) best = factor;
+            // An integer number of display refreshes avoids alternating short and long holds.
+            if (Math.Abs(refreshes - Math.Round(refreshes)) <= .015) return factor;
+        }
+        return best;
+    }
+
+    internal static bool PromoteSmoothPair(long capturePeriod, long contentPeriod, long span) =>
+        capturePeriod is >= 160_000 and <= 175_000 && Math.Abs(contentPeriod - 2 * capturePeriod) <= 5_000
+            && span > contentPeriod * 5 / 4 && span <= contentPeriod * 7 / 4;
     internal static int PredictiveTarget(FrameGenerationMode mode) => mode switch
     { FrameGenerationMode.Predictive60 => 60, FrameGenerationMode.Predictive120 => 120, FrameGenerationMode.Predictive180 => 180, _ => 0 };
     internal static string WaitingStatus(FrameGenerationMode mode) => mode == FrameGenerationMode.Off ? "Off"
@@ -148,7 +225,7 @@ internal static class FrameGenerationPolicy
         return contentPeriod >= interval + interval / 4 ? interval : 0;
     }
     internal static bool CanGenerate(long period, double refreshHz, int width, int height, int multiplier) =>
-        multiplier is >= 2 and <= 4 && period >= 80_000 && period <= 700_000 && refreshHz > 1 && 10_000_000.0 * multiplier / period <= refreshHz + Math.Max(1.1, refreshHz * .01) && width > 0 && height > 0 && (long)width * height <= 1920L * 1080;
+        multiplier is >= 2 and <= MaximumMultiplier && period >= 80_000 && period <= 700_000 && refreshHz > 1 && 10_000_000.0 * multiplier / period <= refreshHz + Math.Max(1.1, refreshHz * .01) && width > 0 && height > 0 && (long)width * height <= 1920L * 1080;
     internal static long Content30Period(long capturePeriod)
     {
         if (capturePeriod <= 0 || capturePeriod > 700_000) return 333333;
@@ -188,11 +265,12 @@ internal static class FrameGenerationPolicy
         => kind != PresentationKind.Repeated || !intermediate || pair == 0 || pair != lastGeneratedPair;
 
     internal static long PhaseTime(long start, long period, int step, int multiplier) => start + period * step / multiplier;
+    internal static long PhaseExpiry(long due, long interval) => due + interval * 9 / 10 + 1;
     internal static int MissedPhases(long now, long due, long period, int multiplier)
     {
         long interval = period / multiplier;
         long late = now - due;
-        return late <= interval * 9 / 10 ? 0 : (int)Math.Min(multiplier, (late + interval / 10) / interval);
+        return now < PhaseExpiry(due, interval) ? 0 : (int)Math.Min(multiplier, (late + interval / 10) / interval);
     }
 }
 // Observe accepted presentations, since the monitor's advertised refresh
@@ -206,7 +284,7 @@ internal struct HighRateCadence
 
     internal static bool Eligible(long period) => period is >= 80_000 and <= 190_000;
 
-    internal void Observe(long now, long period)
+    internal void Observe(long now, long period, int multiplier = 4)
     {
         if (NeedsLowerMultiplier) return;
         if (startedAt == 0) { startedAt = now; return; }
@@ -214,7 +292,7 @@ internal struct HighRateCadence
         long elapsed = now - startedAt;
         if (elapsed < ObservationWindow) return;
 
-        consecutiveShortWindows = accepted * (double)period < elapsed * 3.6
+        consecutiveShortWindows = accepted * (double)period < elapsed * .9 * multiplier
             ? consecutiveShortWindows + 1 : 0;
         startedAt = now;
         accepted = 0;

@@ -23,7 +23,9 @@ internal sealed class PreviewWindow : Window
     FullscreenWindowPop? windowPop;
     readonly FullscreenExitControl? exitControl;
     internal Button? DiagnosticExitButton => exitControl?.VisibleButton;
+    internal bool MotionEnabled => motionEnabled?.Invoke() ?? animateEntry;
     HwndSource? source;
+    Window? subscribedOwner;
     internal bool EntryRegionActive => windowPop?.RegionActive == true;
     internal int EntryRegionUpdates => windowPop?.RegionUpdates ?? 0;
     internal Rectangle? LandingBounds => windowPop?.LandingBounds;
@@ -46,7 +48,27 @@ internal sealed class PreviewWindow : Window
         this.resumeAtLanding = resumeAtLanding;
         Content = host;
         if (exitFullscreen != null) exitControl = new(this, host, () => exitFullscreen(this));
-        if (displayBounds != null) Loaded += (_, _) => FitDisplay();
+        Loaded += (_, _) =>
+        {
+            if (subscribedOwner == null && Owner != null)
+            {
+                subscribedOwner = Owner;
+                subscribedOwner.StateChanged += OwnerStateChanged;
+            }
+            FitDisplay();
+        };
+    }
+
+    void OwnerStateChanged(object? sender, EventArgs e)
+    {
+        exitControl?.Hide();
+        if (stopping || Owner?.WindowState == WindowState.Minimized) return;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        {
+            if (stopping || !IsVisible || Owner?.WindowState == WindowState.Minimized) return;
+            FitDisplay();
+            if (ShowActivated && Owner?.IsActive == true) Activate();
+        }));
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -64,7 +86,8 @@ internal sealed class PreviewWindow : Window
 
     void FitDisplay()
     {
-        if (stopping || displayBounds == null || source == null || source.IsDisposed) return;
+        if (stopping || displayBounds == null || source == null || source.IsDisposed ||
+            Owner?.WindowState == WindowState.Minimized) return;
         exitControl?.Hide();
         var bounds = displayBounds();
         if (!PositionWindow(source.Handle, bounds)) throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -108,7 +131,7 @@ internal sealed class PreviewWindow : Window
         bool landed = false;
         try
         {
-            if (!skipMotion && (motionEnabled?.Invoke() ?? animateEntry) && windowPop != null && dockTarget?.Invoke() is { } target)
+            if (!skipMotion && MotionEnabled && windowPop != null && dockTarget?.Invoke() is { } target)
                 landed = await windowPop.PlayExitAsync(target);
         }
         catch (Exception ex) { closeError = ex; }
@@ -124,6 +147,9 @@ internal sealed class PreviewWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        if (subscribedOwner != null) subscribedOwner.StateChanged -= OwnerStateChanged;
+        subscribedOwner = null;
+        if (source is { IsDisposed: false }) source.RemoveHook(DisplayMessage);
         if (!stopping) exitControl?.Dispose();
         windowPop?.Stop(clear: false);
         try { host.Dispose(); } catch (Exception ex) { closeError ??= ex; }

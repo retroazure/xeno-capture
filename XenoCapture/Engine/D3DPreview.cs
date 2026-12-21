@@ -48,13 +48,18 @@ internal sealed unsafe partial class D3DPreview : IDisposable
     int width, height, inputWidth, inputHeight;
     PixelLayout layout; PreviewUpscaler previousUpscaler;
     readonly record struct ShaderParameters(float Width, float Height, float Sharpness, float Nv12, float FullRange, float Bt601, float EdgeStepX = 0, float EdgeStepY = 0,
-        float AiFootprintX = 0, float AiFootprintY = 0, float AiReductionRatio = 0, float NativeScale = 0);
+        float AiFootprintX = 0, float AiFootprintY = 0, float AiReductionRatio = 0, float NativeScaleOrSourceMix = 0,
+        float SourceWidth = 0, float SourceHeight = 0, FrameRepair Areas = FrameRepair.None, uint SourceFormat = 0);
     ShaderParameters previousParameters;
     readonly Com?[] conversionConstants = new Com?[5];
     bool parametersValid;long sourceContentRevision,imageUploadRevision;
     static readonly Lazy<byte[]> VertexBytecode = new(() => ShaderBytecode("Preview.Vertex"));
     static readonly Lazy<byte[]> PixelBytecode = new(() => ShaderBytecode("Preview.Pixel"));
     static readonly Lazy<byte[]> AiPixelBytecode = new(() => ShaderBytecode("Preview.AiPixel"));
+    static readonly Lazy<byte[]> HudBytecode = new(() => ShaderBytecode("Preview.Hud"));
+    static readonly Lazy<byte[]> AiHudBytecode = new(() => ShaderBytecode("Preview.AiHud"));
+    Com? hudPixelShader, aiHudPixelShader;
+    internal FrameRepair RestoreAreas { get; set; }
     bool aiPixelShaderBound;
     internal long ConstantUploads { get; private set; }
     internal long TargetClears { get; private set; }
@@ -120,6 +125,8 @@ internal sealed unsafe partial class D3DPreview : IDisposable
     public void DetachWindow()
     {
         fullscreenMotionOutput = null;
+        // A handoff can reuse a same-size NGX feature but must start new motion history.
+        dlssLastFrame = dlssLastRevision = 0;
         ClearAiInputCache();
         ResetAiStatus();
         ResetInterpolation();
@@ -244,6 +251,7 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         bool FullRange = false, bool Bt601 = false, long ContentRevision = 0, Com? RtxInput = null);
     ImageSource UploadFrame(Packet frame)
     {
+        if (aiVideoSettings.SmartActive) smartResolution.Observe(frame);
         if (frame.Width != inputWidth || frame.Height != inputHeight || frame.Layout != layout || image == null)
         {
             ClearPixelInputs();
@@ -277,7 +285,7 @@ internal sealed unsafe partial class D3DPreview : IDisposable
     public void Draw(Packet frame, double sharpness, PreviewUpscaler upscaler = PreviewUpscaler.Standard)
     {
         long start = Stopwatch.GetTimestamp();
-        bool enhanced = AiVideo.Enabled || ((upscaler is PreviewUpscaler.Enhanced or PreviewUpscaler.RtxVideo) &&
+        bool enhanced = AiVideo.Enabled || upscaler is PreviewUpscaler.Dlss or PreviewUpscaler.Dlaa || ((upscaler is PreviewUpscaler.Enhanced or PreviewUpscaler.RtxVideo) &&
             width > frame.Width && height > frame.Height);
         if (!enhanced || DiagnosticDisableProcessedCache) ClearAiInputCache();
         var source = enhanced && !DiagnosticDisableProcessedCache ? UploadProcessedFrame(frame) : UploadFrame(frame);
@@ -285,7 +293,7 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         LastUploadDrawMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
     }
     readonly record struct PreparedOutput(Com Color, Com? Chroma, ShaderParameters Parameters, int SourceWidth,
-        int SourceHeight, bool AiResampling, bool UsePreviewFilters);
+        int SourceHeight, bool AiResampling, bool UsePreviewFilters, Com? Raw = null, Com? RawChroma = null);
     Viewport FittedViewport(int sourceWidth, int sourceHeight, Rectangle? clip = null)
     {
         var area = clip ?? new Rectangle(0, 0, width, height);
@@ -297,6 +305,8 @@ internal sealed unsafe partial class D3DPreview : IDisposable
             Width = fittedWidth, Height = fittedHeight, MaxDepth = 1
         };
     }
+
+    internal float EffectStrength { get; set; } = 1;
 
     void RenderSource(ImageSource source, double sharpness, PreviewUpscaler upscaler)
     {
@@ -315,6 +325,8 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         if (!ai.Enabled) AiVideoStatus = "Off";
         if (upscaler != previousUpscaler)
         {
+            if (previousUpscaler is PreviewUpscaler.Dlss or PreviewUpscaler.Dlaa)
+                ResetDlss(preserveRuntime: true);
             if (!ai.Enabled && upscaler != PreviewUpscaler.RtxVideo) ResetRtxVideo();
             nisDisabled = false;
             UpscalingFallbackReason = null;
@@ -336,11 +348,16 @@ internal sealed unsafe partial class D3DPreview : IDisposable
             }
             else UpscalingFallbackReason = AiVideoFallbackReason;
         }
-        else if (upscaler == PreviewUpscaler.RtxVideo && enlarge)
+        else if (upscaler is PreviewUpscaler.Dlss or PreviewUpscaler.Dlaa || (upscaler == PreviewUpscaler.RtxVideo && enlarge))
         {
-            int outputWidth = Math.Clamp((int)Math.Round(viewport.Width), source.Width, width);
-            int outputHeight = Math.Clamp((int)Math.Round(viewport.Height), source.Height, height);
-            var rtxDisplay = TryUpscaleRtxVideo(source, outputWidth, outputHeight, cacheOutput: true);
+            // Auto avoids shrinking the capture. DLAA has an independent processing size.
+            int outputWidth = enlarge ? Math.Clamp((int)Math.Round(viewport.Width), source.Width, width) : source.Width;
+            int outputHeight = enlarge ? Math.Clamp((int)Math.Round(viewport.Height), source.Height, height) : source.Height;
+            bool dlss = upscaler is PreviewUpscaler.Dlss or PreviewUpscaler.Dlaa;
+            if (dlss) (outputWidth, outputHeight) = Dlss.Output(source.Width, source.Height,
+                outputWidth, outputHeight, upscaler == PreviewUpscaler.Dlaa);
+            var rtxDisplay = dlss ? TryDlss(source, ref outputWidth, ref outputHeight, upscaler == PreviewUpscaler.Dlaa)
+                : TryUpscaleRtxVideo(source, outputWidth, outputHeight, cacheOutput: true);
             if (rtxDisplay != null)
             {
                 display = rtxDisplay;
@@ -350,7 +367,7 @@ internal sealed unsafe partial class D3DPreview : IDisposable
                 UpscalingFallbackReason = null;
                 if (nisShader != null) DisposeNis();
             }
-            else if (!nisDisabled) UpscalingFallbackReason = RtxVideoFallbackReason;
+            else if (!nisDisabled) UpscalingFallbackReason = dlss ? DlssFallbackReason : RtxVideoFallbackReason;
         }
         else if (!enlarge && upscaler == PreviewUpscaler.RtxVideo)
         {
@@ -389,8 +406,27 @@ internal sealed unsafe partial class D3DPreview : IDisposable
                 }
             }
         }
+        // Processed images are RGB. Reuse the otherwise idle chroma binding
+        // for the original RGB input, without an extra pass or history update.
+        if (rtxRendered && EffectStrength < 1)
+        {
+            displayChroma = !ai.Enabled && upscaler is PreviewUpscaler.Dlss or PreviewUpscaler.Dlaa
+                ? dlssFrames[dlssCurrent]!.View
+                : source.RtxInput != null && videoEffect == 0 && !DisableVsrDirectInputForDiagnostics
+                    ? source.Color : rtxRgb!.View;
+            parameters = parameters with { NativeScaleOrSourceMix = Math.Clamp(1 - EffectStrength, 0, 1) };
+        }
+        var areas = RestoreAreas & FrameRepair.FixedAreas;
+        if (areas != FrameRepair.None)
+        {
+            uint format = (source.Layout == PixelLayout.Nv12 ? 1u : 0u) |
+                (source.FullRange ? 2u : 0u) | (source.Bt601 ? 4u : 0u);
+            parameters = parameters with { SourceWidth = source.Width, SourceHeight = source.Height,
+                Areas = areas, SourceFormat = format };
+        }
         var output = new PreparedOutput(display, displayChroma, parameters, source.Width, source.Height,
-            rtxRendered || DiagnosticAiResampling, usePreviewFilters);
+            rtxRendered || DiagnosticAiResampling, usePreviewFilters,
+            areas == FrameRepair.None ? null : source.Color, areas == FrameRepair.None ? null : source.Chroma);
         DrawPrepared(output, viewport);
         // The renderer owns these views until its next source draw or detach.
         if (RetainFullscreenOutput) fullscreenMotionOutput = output;
@@ -452,11 +488,19 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         {
             parameters = parameters with
             {
-                NativeScale = Math.Min(viewport.Width / parameters.Width, viewport.Height / parameters.Height)
+                NativeScaleOrSourceMix = Math.Min(viewport.Width / parameters.Width, viewport.Height / parameters.Height)
             };
         }
-        bool aiFilters = output.AiResampling && (parameters.EdgeStepX > 0 || parameters.Sharpness > .001f);
-        if (pixelOverride == null) SetPreviewPixelShader(parameters.AiFootprintX > 0 || aiFilters);
+        bool aiFilters = output.AiResampling && (parameters.EdgeStepX > 0 || parameters.Sharpness > .001f || parameters.NativeScaleOrSourceMix > 0);
+        bool useAiShader = parameters.AiFootprintX > 0 || aiFilters;
+        if (output.Raw != null)
+        {
+            pixelOverride = useAiShader ? aiHudPixelShader ??= Shader(AiHudBytecode.Value, 15)
+                : hudPixelShader ??= Shader(HudBytecode.Value, 15);
+            nint* raw = stackalloc nint[2] { output.Raw.P, output.RawChroma?.P ?? 0 };
+            ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)context.Slot(SetPixelResourcesSlot))(context.P, 2, 2, raw);
+        }
+        if (pixelOverride == null) SetPreviewPixelShader(useAiShader);
         SetGraphicsParameters(parameters);
         // Each flip-discard buffer must be cleared where the video leaves a border.
         if (docking || transitioning || (long)width * output.SourceHeight != (long)height * output.SourceWidth)
@@ -472,6 +516,11 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         if (pixelOverride != null) BindPixelShader(pixelOverride);
         ((delegate* unmanaged[Stdcall]<nint, uint, uint, void>)context.Slot(DrawSlot))(context.P, 3, 0);
         if (pixelOverride != null) BindPixelShader(aiPixelShaderBound ? aiPixelShader! : pixelShader!);
+        if (output.Raw != null)
+        {
+            nint* empty = stackalloc nint[2] { 0, 0 };
+            ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)context.Slot(SetPixelResourcesSlot))(context.P, 2, 2, empty);
+        }
     }
     public bool Present(bool allowBlocking, uint syncInterval)
     {
@@ -528,7 +577,8 @@ internal sealed unsafe partial class D3DPreview : IDisposable
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
         if (context != null) UnbindRenderTarget();
-        // Native VSR destruction already waits for queued GPU work.
+        // Native NGX destruction waits for queued GPU work.
+        ResetDlss();
         DisposeRtxVideo();
         ClearAiInputCache();
         DisposeInterpolation();
@@ -541,6 +591,8 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         constants?.Dispose();
         sampler?.Dispose();
         aiPixelShader?.Dispose();
+        hudPixelShader?.Dispose();
+        aiHudPixelShader?.Dispose();
         pixelShader?.Dispose();
         vertexShader?.Dispose();
         ReleaseTarget();

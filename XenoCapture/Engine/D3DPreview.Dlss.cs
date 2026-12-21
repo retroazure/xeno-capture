@@ -1,0 +1,351 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+
+namespace XenoCapture.Engine;
+
+internal enum DlssMotion { Auto, OpticalFlow, Zero }
+
+internal sealed record DlssSettings(int Model = 0, int Target = 0, int Quality = 0,
+    DlssMotion ScalingMotion = DlssMotion.OpticalFlow, DlssMotion GenerationMotion = DlssMotion.Auto,
+    int DlaaTarget = 0, int Prescale = 0)
+{
+    internal static readonly DlssSettings Default = new();
+    internal static DlssSettings Validate(int model, int target, int quality, int scaling = 1, int generation = 0,
+        int dlaaTarget = 0, int prescale = 0) =>
+        new(model is >= 0 and <= 2 ? model : 0, target is >= 0 and <= 6 ? target : 0,
+            quality is >= 0 and <= 3 ? quality : 0,
+            scaling is >= 0 and <= 2 ? (DlssMotion)scaling : DlssMotion.OpticalFlow,
+            generation is >= 0 and <= 2 ? (DlssMotion)generation : DlssMotion.Auto,
+            dlaaTarget is >= 0 and <= 8 ? dlaaTarget : 0,
+            AiVideoSettings.ValidPrescale(prescale));
+
+    // Keep the original frames for optical flow. Only the NGX input grid changes.
+    internal (int Width, int Height) Input(int w, int h) => AiVideoSettings.InputSize(w, h, Prescale);
+
+    internal (int Width, int Height) Output(int w, int h, int fitWidth, int fitHeight, bool dlaa)
+    {
+        if (dlaa && DlaaTarget == 0) return (w, h);
+        if (!dlaa && Target == 0) return (fitWidth, fitHeight);
+        // Keep the existing DLSS preference IDs. DLAA adds 720p and 1080p.
+        int preset = dlaa ? DlaaTarget : Target + 2;
+        (int maxWidth, int maxHeight) = preset switch
+        {
+            1 => (1280, 720), 2 => (1920, 1080), 3 => (2560, 1440), 4 => (3840, 2160),
+            5 => (5120, 2880), 6 => (6144, 3456), 7 => (7168, 4032), 8 => (7680, 4320),
+            _ => (w, h)
+        };
+        if (w < h) (maxWidth, maxHeight) = (maxHeight, maxWidth);
+        double scale = Math.Min((double)maxWidth / w, (double)maxHeight / h);
+        if (!dlaa) scale = Math.Max(1, scale);
+        return (Math.Max(1, (int)Math.Round(w * scale)), Math.Max(1, (int)Math.Round(h * scale)));
+    }
+}
+
+internal sealed unsafe partial class D3DPreview
+{
+    internal DlssSettings Dlss { get; set; } = DlssSettings.Default;
+    // NVIDIA/DLSS v310.9.16, lib/Windows_x86_64/rel/nvngx_dlss.dll.
+    const string DlssRuntimeSha256 = "D00B5B0AB29C3CA101B70C3A5ECB3A01B7EF33766A3383A28A18623083E6123E";
+    // Keep the optional bridge independent from the VSR and interpolation libraries.
+    sealed class DlssApi
+    {
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+        internal delegate uint OpenRuntime(nint device, string directory, string cache, out nint runtime);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate uint Create(nint runtime,
+            int width, int height, int targetWidth, int targetHeight, int model, int quality, out nint session);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate uint Evaluate(nint session, nint current, nint previous, nint backward,
+            nint cost, nint output, int reset);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+        internal delegate uint CreateFg(nint device, string directory, string cache, int width, int height,
+            int multiplier, int lite, out nint session);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate uint EvaluateFg(nint session, nint image, nint backward, nint output,
+            int step, int multiplier, int reset);
+        internal readonly CreateFg StartFg;
+        internal readonly EvaluateFg RenderFg;
+        internal readonly GpuSdk.Destroy DestroyFg;
+
+        internal readonly Create Start;
+        internal readonly OpenRuntime Open;
+        internal readonly GpuSdk.Destroy Close;
+        internal readonly Evaluate Render;
+        internal readonly GpuSdk.Destroy Destroy;
+        internal static readonly Lazy<DlssApi> Instance = new(() => new DlssApi());
+
+        DlssApi()
+        {
+            var assembly = typeof(DlssApi).Assembly;
+            string expected = assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+                .FirstOrDefault(attribute => attribute.Key == "XenoDlssBridgeSha256")?.Value
+                ?? throw new InvalidDataException("This build does not include NVIDIA DLSS.");
+            string path = Path.Combine(AppContext.BaseDirectory, "gpu", "XenoDlssBridge.dll");
+            using var verified = GpuSdk.OpenVerifiedDll(path, expected);
+            nint module = NativeLibrary.Load(path, assembly, DllImportSearchPath.System32);
+            try
+            {
+                T Function<T>(string name) where T : Delegate =>
+                    Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(module, name));
+                Open = Function<OpenRuntime>("XenoDlssOpen");
+                Close = Function<GpuSdk.Destroy>("XenoDlssClose");
+                Start = Function<Create>("XenoDlssCreateV3");
+                Render = Function<Evaluate>("XenoDlssEvaluate");
+                Destroy = Function<GpuSdk.Destroy>("XenoDlssDestroy");
+                StartFg = Function<CreateFg>("XenoFgCreate");
+                RenderFg = Function<EvaluateFg>("XenoFgStep");
+                DestroyFg = Function<GpuSdk.Destroy>("XenoFgDestroy");
+            }
+            catch { NativeLibrary.Free(module); throw; }
+        }
+    }
+
+    readonly record struct DlssSize(int Width, int Height, int TargetWidth, int TargetHeight, int Model,
+        int Quality, bool ZeroMotion, bool Dlaa, int InputWidth, int InputHeight);
+    readonly GpuSurface?[] dlssFrames = new GpuSurface?[2];
+    GpuSurface? dlssOutput;
+    Com? dlssMotion, dlssCost;
+    DlssApi? dlssApi;
+    GpuSdk.Api? dlssFlowApi;
+    sealed class DlssRuntime(nint handle, FileStream model) : IDisposable
+    {
+        internal readonly nint Handle = handle;
+        public void Dispose()
+        {
+            DlssApi.Instance.Value.Close(Handle);
+            model.Dispose();
+        }
+    }
+
+    Task<DlssRuntime>? openingDlss;
+    DlssRuntime? dlssRuntime;
+    nint dlssSession, dlssFlow;
+    int dlssCurrent;
+    long dlssLastRevision, dlssLastFrame;
+    DlssSize? dlssSize;
+    DlssSize? pendingDlssSize;
+    long lastDlssResize;
+    internal bool DlssPreparing => (openingDlss != null || pendingDlssSize.HasValue) &&
+        !AiVideo.Enabled && (previousUpscaler is PreviewUpscaler.Dlss or PreviewUpscaler.Dlaa);
+
+    internal bool DlssActive { get; private set; }
+    internal string? DlssFallbackReason { get; private set; }
+    internal string DlssStatus { get; private set; } = "Off";
+    internal long DlssEvaluations { get; private set; }
+    internal long DlssFlowEvaluations { get; private set; }
+    internal Action<string>? DiagnosticTiming { get; set; }
+
+    static DlssRuntime OpenDlss(nint retained)
+    {
+        using var owner = new Com(retained);
+        using var apartment = new Apartment();
+        string directory = GpuSdk.Library.Directory;
+        string cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Xeno Capture", "dlss-cache");
+        Directory.CreateDirectory(cache);
+        var model = GpuSdk.OpenVerifiedDll(Path.Combine(directory, "nvngx_dlss.dll"), DlssRuntimeSha256);
+        try
+        {
+            uint result = DlssApi.Instance.Value.Open(owner.P, directory, cache, out nint runtime);
+            if (result != VsrSuccess) throw new RtxVideoUnavailableException($"Start DLSS failed (SDK 0x{result:X8}).");
+            return new(runtime, model);
+        }
+        catch { model.Dispose(); throw; }
+    }
+
+    bool EnsureDlssRuntime()
+    {
+        if (dlssRuntime != null) return true;
+        if (openingDlss == null)
+        {
+            CheckRtxAdapter("DLSS");
+            nint retained = device.P;
+            Marshal.AddRef(retained);
+            if (!LoadVideoEffectsInBackground)
+            {
+                dlssRuntime = OpenDlss(retained);
+                return true;
+            }
+            openingDlss = Task.Run(() => OpenDlss(retained));
+            DlssStatus = "DLSS · preparing";
+        }
+        if (!openingDlss.IsCompleted) return false;
+        var ready = openingDlss;
+        openingDlss = null;
+        dlssRuntime = ready.GetAwaiter().GetResult();
+        return true;
+    }
+
+    void StartDlss(DlssSize size)
+    {
+        dlssApi = DlssApi.Instance.Value;
+        dlssFlowApi = GpuSdk.Library;
+        ClearPixelInputs();
+        ClearComputeBindings();
+        for (int i = 0; i < 2; i++)
+            dlssFrames[i] = new GpuSurface(this, size.Width, size.Height, true, 87); // BGRA for NVOF
+        dlssOutput = new GpuSurface(this, size.TargetWidth, size.TargetHeight, false);
+        if (!size.ZeroMotion) StartDlssFlow(size);
+        // NGX requests DLAA when input and output match. The input shader fits
+        // the capture to this grid without another texture or a second draw.
+        DiagnosticTiming?.Invoke("resources");
+        CheckVsr(dlssApi.Start(dlssRuntime!.Handle,
+            size.InputWidth, size.InputHeight,
+            size.TargetWidth, size.TargetHeight, size.Model, size.Quality, out dlssSession), "Create NVIDIA DLSS");
+        dlssSize = size;
+    }
+
+    void StartDlssFlow(DlssSize size)
+    {
+        int result = dlssFlowApi!.FlowCreate(device.P, dlssFrames[0]!.Texture.P, dlssFrames[1]!.Texture.P,
+            (uint)size.Width, (uint)size.Height, out dlssFlow, out nint forward, out nint backward,
+            out nint forwardCost, out nint backwardCost, out _, out _);
+        // Release all four returned references, including the unused forward field.
+        using var f = forward != 0 ? new Com(forward) : null;
+        using var fc = forwardCost != 0 ? new Com(forwardCost) : null;
+        using var b = backward != 0 ? new Com(backward) : null;
+        using var bc = backwardCost != 0 ? new Com(backwardCost) : null;
+        if (result != 0 || dlssFlow == 0 || b == null || bc == null)
+            throw new RtxVideoUnavailableException($"NVIDIA optical flow is unavailable ({result}).");
+        dlssMotion = View(b);
+        dlssCost = View(bc);
+    }
+
+    Com? TryDlss(ImageSource source, ref int outputWidth, ref int outputHeight, bool forceDlaa)
+    {
+        if (loadingGenerator is { IsCompleted: false })
+        {
+            DlssActive = false;
+            DlssStatus = "DLSS · preparing";
+            dlssLastFrame = dlssLastRevision = 0;
+            return null;
+        }
+        var (inputWidth, inputHeight) = forceDlaa
+            ? (outputWidth, outputHeight) : Dlss.Input(source.Width, source.Height);
+        bool dlaa = inputWidth == outputWidth && inputHeight == outputHeight;
+        var size = new DlssSize(source.Width, source.Height, outputWidth, outputHeight, Dlss.Model,
+            dlaa ? 0 : Dlss.Quality, Dlss.ScalingMotion == DlssMotion.Zero, dlaa, inputWidth, inputHeight);
+        if (dlssSize == size && DlssFallbackReason != null) return null;
+        // A live resize may deliver dozens of intermediate Auto extents.
+        // Continue evaluating the current model until the viewport settles.
+        if (LoadVideoEffectsInBackground && DlssActive && !forceDlaa && Dlss.Target == 0 &&
+            dlssSize is { } currentSize && currentSize != size &&
+            currentSize.Width == source.Width && currentSize.Height == source.Height &&
+            (currentSize.TargetWidth != outputWidth || currentSize.TargetHeight != outputHeight))
+        {
+            if (pendingDlssSize != size)
+            {
+                pendingDlssSize = size;
+                lastDlssResize = Stopwatch.GetTimestamp();
+            }
+            if (Stopwatch.GetElapsedTime(lastDlssResize).TotalMilliseconds < 120)
+            {
+                size = currentSize;
+                outputWidth = size.TargetWidth;
+                outputHeight = size.TargetHeight;
+            }
+        }
+        else pendingDlssSize = null;
+        try
+        {
+            if (dlssSize != size)
+            {
+                if (!EnsureDlssRuntime()) return null;
+                DiagnosticTiming?.Invoke("runtime");
+                // Keep the verified file locked through output resize and window handoffs.
+                ResetDlss(preserveRuntime: true);
+                DiagnosticTiming?.Invoke("reset");
+                StartDlss(size);
+                DiagnosticTiming?.Invoke("start");
+            }
+
+            // Re-presenting a captured frame must not advance temporal history.
+            if (source.ContentRevision != 0 && dlssLastRevision == source.ContentRevision)
+                return dlssOutput!.View;
+            bool reset = dlssLastFrame == 0 || Stopwatch.GetElapsedTime(dlssLastFrame).TotalMilliseconds > 250;
+            int previous = dlssCurrent, current = 1 - previous;
+            CopyToRgb(source, dlssFrames[current]!);
+            DiagnosticTiming?.Invoke("copy");
+            if (!reset && !size.ZeroMotion)
+            {
+                int result = dlssFlowApi!.FlowEvaluate(dlssFlow, (uint)previous, (uint)current);
+                if (result != 0) throw new RtxVideoUnavailableException($"Optical flow failed ({result}).");
+                DlssFlowEvaluations++;
+                DiagnosticTiming?.Invoke("flow");
+            }
+
+            CheckVsr(dlssApi!.Render(dlssSession, dlssFrames[current]!.View.P, dlssFrames[previous]!.View.P,
+                dlssMotion?.P ?? 0, dlssCost?.P ?? 0, dlssOutput!.Texture.P, reset ? 1 : 0), "Evaluate NVIDIA DLSS");
+            dlssLastFrame = Stopwatch.GetTimestamp();
+            DiagnosticTiming?.Invoke("evaluate");
+            dlssLastRevision = source.ContentRevision;
+            dlssCurrent = current;
+            DlssEvaluations++;
+            if (!DlssActive)
+            {
+                string mode = size.Dlaa ? "DLAA" : "DLSS SR";
+                string grid = !size.Dlaa && size.InputWidth != source.Width ? $"{size.InputWidth}×{size.InputHeight} → " : "";
+                DlssStatus = $"{mode} · {"KML"[size.Model]} · {grid}{outputWidth}×{outputHeight} · experimental";
+                DlssActive = true;
+            }
+            return dlssOutput.View;
+        }
+        catch (Exception error) when (error is RtxVideoUnavailableException or DllNotFoundException or EntryPointNotFoundException
+            or IOException or InvalidDataException or UnauthorizedAccessException or BadImageFormatException || CanFallbackFromUpscaling(error))
+        {
+            ResetDlss();
+            Native.Hr(GetDeviceRemovalReason());
+            dlssSize = size;
+            DlssStatus = "DLSS unavailable · fallback";
+            DlssFallbackReason = error.Message;
+            return null;
+        }
+    }
+
+    void ResetDlss(bool preserveRuntime = false)
+    {
+        if (dlssOutput != null)
+        {
+            ClearPixelInputs();
+            ClearComputeBindings();
+        }
+        if (dlssSession != 0) dlssApi!.Destroy(dlssSession);
+        if (dlssFlow != 0) dlssFlowApi!.FlowDestroy(dlssFlow);
+        dlssFlow = dlssSession = 0;
+        if (!preserveRuntime)
+        {
+            dlssRuntime?.Dispose();
+            dlssRuntime = null;
+            if (openingDlss is { } pending)
+            {
+                openingDlss = null;
+                _ = pending.ContinueWith(static task =>
+                {
+                    if (task.IsCompletedSuccessfully) task.Result.Dispose();
+                    else _ = task.Exception;
+                }, TaskScheduler.Default);
+            }
+        }
+        dlssMotion?.Dispose();
+        dlssCost?.Dispose();
+        dlssMotion = dlssCost = null;
+        dlssOutput?.Dispose();
+        dlssOutput = null;
+        for (int i = 0; i < 2; i++)
+        {
+            dlssFrames[i]?.Dispose();
+            dlssFrames[i] = null;
+        }
+        dlssLastFrame = dlssLastRevision = 0;
+        dlssSize = null;
+        pendingDlssSize = null;
+        DlssActive = false;
+        DlssFallbackReason = null;
+        DlssStatus = "Off";
+    }
+}

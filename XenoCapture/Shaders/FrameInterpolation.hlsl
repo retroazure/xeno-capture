@@ -1,5 +1,5 @@
 // Xeno Capture: bounded, bidirectional block matching for video-only interpolation.
-// No neural model, engine motion vectors, or depth buffer is used.
+// The optional RIFE pass also consumes the neural estimate at t4.
 cbuffer Parameters : register(b0) {
     float2 SourceSize; float2 AnalysisSize;
     float2 FlowSize; float Alpha; uint Flags;
@@ -8,6 +8,7 @@ Texture2D<float4> A : register(t0);
 Texture2D<float4> B : register(t1);
 Texture2D<float4> Forward : register(t2);
 Texture2D<float4> Backward : register(t3);
+Texture2D<float4> Neural : register(t4);
 Texture2D<int2> RawForward : register(t0);
 Texture2D<int2> RawBackward : register(t1);
 Texture2D<uint> ForwardCost : register(t2);
@@ -231,6 +232,76 @@ bool WarpsAgree(float4 forward, float4 backward) {
     return dot(disagreement, disagreement) <= 2.25;
 }
 
+#include "HudRegions.hlsli"
+float HudWeight(float2 uv) {
+    return RegionWeight(uv, SourceSize, Flags);
+}
+
+// A thin text stroke can survive a pan even as its antialiased edge changes.
+// Check for a high-contrast neighbor at the same offset in both captures.
+// Ignore flat background pixels and edges that moved between frames.
+float3 ProtectHud(int2 pos, float3 before, float3 after, float3 generated) {
+    float change = Max3(abs(before - after));
+    if (change > .12 || Max3(abs(generated - before)) < .003) return generated;
+    const int2 offsets[4] = { int2(-2,0), int2(2,0), int2(0,-2), int2(0,2) };
+    float confidence = 0;
+    [unroll] for (int i = 0; i < 4; i++) {
+        int2 q = clamp(pos + offsets[i], int2(0,0), int2(SourceSize) - 1);
+        float3 a = A[q].rgb, b = B[q].rgb;
+        float contrast = min(Max3(abs(a - before)), Max3(abs(b - after)));
+        float stable = 1 - smoothstep(.025,.075,Max3(abs(a-b)));
+        confidence = max(confidence, stable * smoothstep(.14,.32,contrast));
+    }
+    return lerp(generated, before, confidence * (1 - smoothstep(.07,.12,change)));
+}
+
+[numthreads(16,8,1)] void RifeDetail(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= uint2(SourceSize))) return;
+    float2 uv = (id.xy + .5) / SourceSize;
+    float3 before = A[id.xy].rgb, after = B[id.xy].rgb;
+    float3 color = Neural.SampleLevel(LinearClamp, uv, 0).rgb;
+    // Keep an unchanged overlay exact. Correct a neural displacement only
+    // when a bidirectional match independently explains both endpoint colors.
+    float change = Max3(abs(before - after));
+    bool matched = false;
+    if (change < .006) color = before;
+    else if ((Flags & 32u) != 0) {
+        float3 checkedColor;
+        float2 motion = FlowAt(Forward, uv).xy;
+        if (RecoverConsistentWarp(uv, motion, checkedColor)) {
+            float disagreement = Max3(abs(color - checkedColor));
+            color = lerp(color, checkedColor, smoothstep(.025, .09, disagreement));
+            matched = true;
+        }
+    }
+    if (!matched && (Flags & 64u) != 0) {
+        // Newly exposed borders have no history outside the image. Feather
+        // the nearer real image in only where a warp leaves the source.
+        float2 distance = min(uv, 1 - uv) * SourceSize;
+        float edge = min(distance.x, distance.y);
+        if (edge < 16) {
+            float2 f = FlowAt(Forward, uv).xy;
+            float2 b = FlowAt(Backward, uv).xy;
+            float2 aPos = uv - Alpha * f, bPos = uv - (1 - Alpha) * b;
+            if (any(min(aPos, bPos) < 0) || any(max(aPos, bPos) > 1)) {
+                float3 endpoint = Alpha <= .5 ? before : after;
+                color = lerp(endpoint, color, smoothstep(0, 16, edge));
+            }
+        }
+    }
+    if (!matched && (Flags & 128u) != 0 && change < .08) {
+        // Remove luminance overshoot on near-static pixels, retaining chroma.
+        const float3 weights = float3(.2126, .7152, .0722);
+        float lo = dot(before, weights), hi = dot(after, weights);
+        float y = dot(color, weights);
+        float limit = clamp(y, min(lo, hi) - .012, max(lo, hi) + .012);
+        color = saturate(color + (limit - y) * (1 - smoothstep(.025, .08, change)));
+    }
+    [branch] if (Flags & 4096u) color = ProtectHud(id.xy, before, after, color);
+    [branch] if (Flags & FixedHudAreas) color = lerp(color, before, HudWeight(uv));
+    Output0[id.xy] = float4(color, 1);
+}
+
 bool MovedAway(Texture2D<float4> reverseField, Texture2D<float4> otherImage,
                float2 uv, float3 color, float4 flow, float phase) {
     float2 displacement = phase * flow.xy * SourceSize;
@@ -280,6 +351,46 @@ bool RecoverStaticBackground(float2 uv, float3 a, float3 b, out float3 color) {
 }
 
 groupshared uint GeneratedCounts[8];
+void CommitCounts(uint thread) {
+    GroupMemoryBarrierWithGroupSync();
+    if (thread == 0) {
+        uint counts = 0;
+        [unroll] for (uint bin=0; bin<8; bin++) counts += GeneratedCounts[bin];
+        if (counts >= 256) InterlockedAdd(Stats[0], counts >> 8);
+        if ((counts & 255) != 0) InterlockedAdd(Stats[6], counts & 255);
+    }
+}
+
+// For a confirmed pan the vector is constant in capture pixels, so the
+// two flow-grid dimensions in the constant buffer carry that vector instead.
+[numthreads(16,8,1)] void Pan(uint3 id:SV_DispatchThreadID, uint thread:SV_GroupIndex) {
+    if (thread < 8) GeneratedCounts[thread] = 0;
+    GroupMemoryBarrierWithGroupSync();
+    if (all(id.xy < uint2(SourceSize))) {
+        float2 uv = (id.xy + .5) / SourceSize;
+        float2 delta = FlowSize / SourceSize;
+        float2 pa = uv - delta * Alpha, pb = pa + delta;
+        float3 before = A[id.xy].rgb, after = B[id.xy].rgb;
+        float3 a = A.SampleLevel(LinearClamp, pa, 0).rgb;
+        float3 b = B.SampleLevel(LinearClamp, pb, 0).rgb;
+        bool validA = all(abs(pa - .5) <= .5 - .5 / SourceSize);
+        bool validB = all(abs(pb - .5) <= .5 - .5 / SourceSize);
+        bool matched = validA && validB && Max3(abs(a - b)) < .05;
+        float3 result = Alpha <= .5 ? before : after;
+        if (matched) result = lerp(a, b, Alpha);
+        else if (!validA) result = b;
+        else if (!validB) result = a;
+        if (StableEdge(uv, before, after)) result = before;
+        [branch] if (Flags & 4096u) result = ProtectHud(id.xy, before, after, result);
+        [branch] if (Flags & FixedHudAreas) result = lerp(result, before, HudWeight(uv));
+        Output0[id.xy] = float4(result, 1);
+        bool generated = min(Max3(abs(result-before)),Max3(abs(result-after))) > 1.5/255.0;
+        uint counts = (generated ? 1u : 0u) + (!matched && Max3(abs(before-after)) > .14 ? 256u : 0u);
+        if (counts != 0) InterlockedAdd(GeneratedCounts[thread & 7], counts);
+    }
+    CommitCounts(thread);
+}
+
 void SynthesizeFrame(uint3 id, uint thread, bool slowMotion) {
     if (thread < 8) GeneratedCounts[thread]=0;
     GroupMemoryBarrierWithGroupSync();
@@ -386,19 +497,15 @@ void SynthesizeFrame(uint3 id, uint thread, bool slowMotion) {
                 matchedWarp = true;
             }
         }
+        [branch] if (Flags & 4096u) result = ProtectHud(id.xy, original, next, result);
+        [branch] if (Flags & FixedHudAreas) result = lerp(result, original, HudWeight(uv));
         result=saturate(result);Output0[id.xy]=float4(result,1);
         bool generated = min(Max3(abs(result-original)),Max3(abs(result-next))) > 1.5/255.0;
         // A workgroup has at most 128 pixels, so both counts fit in one add.
         uint counts = (generated ? 1u : 0u) + (!matchedWarp && difference > .14 ? 256u : 0u);
         if (counts != 0) InterlockedAdd(GeneratedCounts[thread & 7], counts);
     }
-    GroupMemoryBarrierWithGroupSync();
-    if (thread == 0) {
-        uint counts = 0;
-        [unroll] for (uint bin=0; bin<8; bin++) counts += GeneratedCounts[bin];
-        if (counts >= 256) InterlockedAdd(Stats[0], counts >> 8);
-        if ((counts & 255) != 0) InterlockedAdd(Stats[6], counts & 255);
-    }
+    CommitCounts(thread);
 }
 
 [numthreads(16,8,1)] void Synthesize(uint3 id:SV_DispatchThreadID,uint thread:SV_GroupIndex) {

@@ -121,6 +121,35 @@ internal static class RecordingDiagnostics
 
     static readonly VideoFrameRate TestRate = new(60_000, 1001);
 
+    // Same generated picture sequence as the live presentation benchmark.
+    // The local reference MP4 has no audio or captured device content.
+    internal static async Task<object> WritePan(string folder)
+    {
+        string path = Path.Combine(folder, $"pan-{Guid.NewGuid():N}.mp4");
+        using var source = new PresentationStressDiagnostics.PacedVideoBackend(1920, 1080, pan: true);
+        var recorder = new Recorder(new(path, 1920, 1080, 1920, 1080, 60, 1, 36_000_000, 0, 0, PixelLayout.Nv12));
+        try
+        {
+            await recorder.Start();
+            await Task.Run(() =>
+            {
+                source.Open(CancellationToken.None);
+                long origin = Clock.Now;
+                for (int i = 0; i < 900; i++)
+                {
+                    using var frame = source.Read() ?? throw new InvalidOperationException("Pan stopped early.");
+                    frame.Time = origin + i * 10_000_000L / 60;
+                    frame.VideoRate = new VideoFrameRate(60, 1);
+                    recorder.Submit(frame);
+                }
+            });
+        }
+        finally { await recorder.Stop(); }
+        var video = await Task.Run(() => Inspect(path));
+        if (video.Samples != 900 || recorder.DroppedFrames != 0) throw new InvalidOperationException("Pan lost frames.");
+        return new { path, video };
+    }
+
     static async Task<object> MeasureHighDefinition(string folder, bool scale)
     {
         int width = scale ? 2560 : 1920, height = scale ? 1440 : 1080;

@@ -1,3 +1,31 @@
+Optional local GPU components
+
+NVIDIA DLSS Super Resolution, DLAA and Frame Generation use NVIDIA NGX.
+SDK 310.9.16, https://github.com/NVIDIA/DLSS/tree/9981c6350dc58c0ce21f024fd65e31e851c31689
+See gpu/NVIDIA_DLSS_LICENSE.txt for the NVIDIA terms.
+
+NVIDIA Video Effects SDK 1.3.0 (optional local NVIDIA VFG and Super Resolution)
+Copyright NVIDIA Corporation. The gpu/vfg folder contains NVVideoEffects.dll,
+nvVFXVideoFrameGeneration.dll, nvVFXVideoSuperRes.dll, nvngx_vsr.dll (1.8.3.0),
+NVCVImage.dll, nvngxruntime.dll and cudart64_12.dll.
+See the NVIDIA software license, product-specific terms, open model license,
+THIRD_PARTY.md and ThirdPartyLicenses_VFX_SDK.txt supplied in that folder.
+https://docs.nvidia.com/maxine/vfx/latest/Filters/VideoFrameGeneration.html
+https://docs.nvidia.com/maxine/vfx/latest/Filters/VideoSuperResolution.html
+
+RIFE models 4.26 and 4.22 Lite
+https://github.com/hzwer/Practical-RIFE
+https://github.com/AmusementClub/vs-mlrt/releases/tag/external-models
+See gpu/rife/RIFE-LICENSE.txt for the original project's license.
+Microsoft.ML.OnnxRuntime.DirectML 1.24.4 and Microsoft.AI.DirectML 1.15.4
+See the ONNX Runtime and DirectML licenses and notices under gpu/rife.
+Xeno disables ONNX Runtime telemetry. The DirectML terms describe
+Microsoft's possible collection of usage data.
+
+Design reference for pacing, modes and window controls
+https://github.com/Likely7/Veyra-NRVideo/tree/12196dbc09a933a93db70aeb55762d13a8421555
+Xeno implements these features independently.
+
 Xeno Capture includes NVIDIA Image Scaling SDK v1.0.3.
 Upstream: https://github.com/NVIDIAGameWorks/NVIDIAImageScaling
 Pinned revision: 35e13ba316c98eeecf16f37eae70ce88019911f6

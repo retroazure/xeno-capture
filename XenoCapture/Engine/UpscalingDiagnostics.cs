@@ -20,6 +20,37 @@ internal static class UpscalingDiagnostics
     public static async Task Run(string folder)
     {
         Directory.CreateDirectory(folder);
+        if (Environment.GetCommandLineArgs().Contains("--smart-tests"))
+        {
+            await Task.Run(() => CheckSmartPreview(folder));
+            return;
+        }
+        if (Environment.GetCommandLineArgs().Contains("--double-sr"))
+        {
+            await Task.Run(() => CheckDoubleSr(folder));
+            return;
+        }
+        if (Environment.GetCommandLineArgs().Contains("--dlss-timing"))
+        {
+            await Task.Run(() => CheckDlssTiming(folder));
+            return;
+        }
+        if (Environment.GetCommandLineArgs().Contains("--sizes-only"))
+        {
+            await Task.Run(() => CheckEffectSizes(folder));
+            return;
+        }
+        if (Environment.GetCommandLineArgs().Contains("--effects-only"))
+        {
+            await Task.Run(() => CheckEffects(folder));
+            return;
+        }
+        if (Environment.GetCommandLineArgs().Contains("--temporal-only"))
+        {
+            var data = await Task.Run(CheckTemporalStability);
+            await File.WriteAllTextAsync(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(data));
+            return;
+        }
         var checks = await Task.Run(() => RunGpu(folder));
         foreach (var check in await RunUi(folder)) checks[check.Key] = check.Value;
         checks["result"] = "PASS";
@@ -31,6 +62,8 @@ internal static class UpscalingDiagnostics
         var checks = new Dictionary<string, object>();
         void Mark(string text) => File.WriteAllText(Path.Combine(folder, "stage.txt"), text);
         using var scene = Scene();
+        Mark("DLSS evaluation, temporal inputs, DLAA and fallback");
+        checks["dlss"] = CheckDlss(folder);
         foreach (int height in new[] { 1440, 2160 })
         {
             Mark("1080p to " + height); int width = height * 16 / 9;
@@ -125,6 +158,13 @@ internal static class UpscalingDiagnostics
                 frame.FullRange = full; frame.Bt601 = bt601;
                 renderer.Draw(frame, .25, PreviewUpscaler.Enhanced); Require(renderer.UsedEnhancedUpscaling, "NV12 NIS did not activate.");
                 byte[] image = renderer.Readback(); using var expected = PixelConversion.ToBgra(frame);
+                renderer.RestoreAreas = FrameRepair.HudCenter;
+                renderer.Draw(frame, .25, PreviewUpscaler.Enhanced);
+                var restored = renderer.Readback();
+                renderer.RestoreAreas = FrameRepair.None;
+                for (int c = 0; c < 3; c++)
+                    Require(Math.Abs(restored[(240 * 640 + 320) * 4 + c] - expected.Bytes[c]) <= 2,
+                        "NV12 HUD restoration changed the source range or color matrix.");
                 foreach (int offset in new[] { (240 * 640 + 320) * 4, (10 * 640 + 10) * 4, (470 * 640 + 630) * 4 })
                     for (int c = 0; c < 3; c++) Require(Math.Abs(image[offset + c] - expected.Bytes[c]) <= 2, "NIS altered NV12 color/range or channel order.");
             }
@@ -158,6 +198,467 @@ internal static class UpscalingDiagnostics
         checks["captureHardware"] = "not exercised"; checks["measuresMonitorPresentation"] = false;
         Mark("GPU checks complete"); return checks;
     }
+    static void CheckSmartPreview(string folder)
+    {
+        using var apartment = new Apartment();
+        using var renderer = new D3DPreview(0, 1280, 720) { DisableFrameBudgetForDiagnostics = true };
+        var sizes = new List<object>();
+        foreach (var (source, output) in new[] { (540,720), (720,1080), (900,1080), (1080,1440),
+            (1080,2160), (1440,2160), (1800,2160), (1080,1080) })
+        {
+            File.WriteAllText(Path.Combine(folder, "stage.txt"), $"{source} → {output}");
+            using var frame = EnlargedNoise(source, output);
+            int detected = SmartResolution.Estimate(frame, 0);
+            sizes.Add(new { source, output, detected });
+            File.WriteAllText(Path.Combine(folder, "sizes.json"), JsonSerializer.Serialize(sizes));
+            Require(detected == (source == output ? 0 : source), $"Wrong estimate for {source} → {output}: {detected}");
+            if (source != 720) continue;
+            var detector = new SmartResolution();
+            for (int i = 0; i < 9; i++) detector.Observe(frame);
+            Require(detector.Height == 720, "Detector did not settle on enlarged video.");
+            using var native = EnlargedNoise(1080, 1080);
+            for (int i = 0; i < 22; i++) detector.Observe(native);
+            Require(detector.Height == 0, "Detector retained a stale resolution after switching to native video.");
+            renderer.AiVideo = new(true, 1440, 2, Smart: true);
+            for (int i = 0; i < 9; i++)
+            {
+                renderer.Draw(frame, 0);
+                Require(renderer.SmartHeight == (i == 8 ? 720 : 0), "Smart resolution confirmation failed.");
+            }
+            Require(renderer.AiVideoActive && renderer.AiVideoOutputHeight == 1440 &&
+                renderer.RtxVideoSurfaceBytes == (1280L * 720 + 2560L * 1440) * 4,
+                renderer.AiVideoFallbackReason ?? "Smart SR did not use the detected input.");
+            var smart = renderer.Readback();
+            var smartInput = renderer.ReadbackVsrInput();
+            renderer.AiVideo = AiVideoSettings.Off;
+            // Compare the same sequence of model inputs including the
+            // full-resolution frames shown before detection settles.
+            renderer.AiVideo = new(true, 1440, 2);
+            for (int i = 0; i < 8; i++) renderer.Draw(frame, 0);
+            renderer.AiVideo = new(true, 1440, 2, Prescale: 1);
+            renderer.Draw(frame, 0);
+            var manual = renderer.Readback();
+            Require(smartInput.AsSpan().SequenceEqual(renderer.ReadbackVsrInput()),
+                "Automatic and manual prescaling sent different input pixels to RTX Video.");
+            long delta = 0;
+            for (int i = 0; i < manual.Length; i++) delta += Math.Abs(manual[i] - smart[i]);
+            sizes.Add(new { renderer.SmartHeight, renderer.RtxVideoSurfaceBytes, sameInput = true, difference = delta / (double)manual.Length });
+            File.WriteAllText(Path.Combine(folder, "sizes.json"), JsonSerializer.Serialize(sizes));
+            Require(delta <= manual.Length, "Mean channel difference exceeded 1/255 after RTX Video.");
+            Require(renderer.SmartHeight == 0 && renderer.RtxVideoSurfaceBytes == (1280L * 720 + 2560L * 1440) * 4,
+                "Manual and automatic sizing used different input resolutions.");
+            renderer.AiVideo = AiVideoSettings.Off;
+        }
+        using var first = FrameGenerationDiagnostics.Pattern(0, 1280, 720);
+        using var last = FrameGenerationDiagnostics.Pattern(12, 1280, 720);
+        last.Time = first.Time + first.Duration;
+        Require(SmartResolution.Estimate(first, 0) == 0, "Native RGB block pattern misclassified.");
+        for (int y = 124; y < 162; y++)
+        for (int x = 340; x < 484; x++)
+        {
+            int pos = (y * 1280 + x) * 4;
+            bool ink = x % 8 < 2;
+            first.Bytes.AsSpan(pos, 3).Fill(ink ? (byte)240 : (byte)12);
+            last.Bytes.AsSpan(pos, 3).Fill(ink ? (byte)228 : (byte)12);
+        }
+        Require(renderer.PrepareInterpolation(first) && renderer.PrepareInterpolation(last), "Missing HUD pair.");
+        renderer.Repair = FrameRepair.None;
+        renderer.RenderIntermediate(2, 3, 0, PreviewUpscaler.Standard);
+        var plain = renderer.Readback();
+        renderer.Repair = FrameRepair.AutoHud;
+        Require(renderer.RenderIntermediate(2, 3, 0, PreviewUpscaler.Standard).Kind == PresentationKind.Interpolated,
+            "Auto HUD disabled frame generation.");
+        var locked = renderer.Readback();
+        int improved = 0;
+        for (int y = 126; y < 160; y++)
+        for (int x = 344; x < 480; x += 8)
+        {
+            int pos = (y * 1280 + x) * 4;
+            Require(locked[pos] == 240, "Text edge was displaced.");
+            if (plain[pos] != locked[pos]) improved++;
+        }
+        Require(improved > 0 && !locked.AsSpan().SequenceEqual(first.Bytes.AsSpan(0, first.Length)),
+            "HUD detection did not isolate text from the moving picture.");
+        File.WriteAllText(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(new { result = "PASS", sizes, improved }));
+    }
+
+    static Packet EnlargedNoise(int height, int target)
+    {
+        int width = height * 16 / 9, w = target * 16 / 9;
+        byte[] texture = new byte[width * height];
+        new Random(412).NextBytes(texture);
+        var packet = new Packet(w * target * 3 / 2, false, w, target, PixelLayout.Nv12);
+        var pixels = packet.Bytes;
+        pixels.AsSpan(w * target, w * target / 2).Fill(128);
+        for (int y = 0; y < target; y++)
+        {
+            double v = Math.Clamp((y + .5) * height / target - .5, 0, height - 1);
+            int row = (int)v * width, next = Math.Min(row + width, texture.Length - width);
+            double dy = v - (int)v;
+            for (int x = 0; x < w; x++)
+            {
+                double u = Math.Clamp((x + .5) * width / w - .5, 0, width - 1);
+                int a = (int)u, b = Math.Min(width - 1, a + 1);
+                double dx = u - a;
+                double top = texture[row + a] * (1 - dx) + texture[row + b] * dx;
+                double bottom = texture[next + a] * (1 - dx) + texture[next + b] * dx;
+                pixels[y * w + x] = (byte)Math.Round(top * (1 - dy) + bottom * dy);
+            }
+        }
+        return packet;
+    }
+
+    static void CheckDoubleSr(string folder)
+    {
+        using var apartment = new Apartment();
+        using var renderer = new D3DPreview(0, 1280, 720) { DisableFrameBudgetForDiagnostics = true };
+        using var first = FrameGenerationDiagnostics.Pattern(0, 1280, 720);
+        using var repeat = FrameGenerationDiagnostics.Pattern(0, 1280, 720);
+        using var last = FrameGenerationDiagnostics.Pattern(12, 1280, 720);
+        last.Time = first.Time + first.Duration;
+        var checks = new List<string>();
+        void Stage(string name) => File.WriteAllText(Path.Combine(folder, "stage.txt"), name);
+        Stage("HUD");
+        Require(renderer.PrepareInterpolation(first) && renderer.PrepareInterpolation(last), "HUD pair unavailable.");
+        renderer.RenderMidpoint(0, PreviewUpscaler.Standard);
+        var plain = renderer.Readback();
+        foreach (var (region, x, y) in new[] { (FrameRepair.HudCenter, 640, 360), (FrameRepair.HudTopLeft, 94, 122),
+            (FrameRepair.HudTopRight, 1160, 122), (FrameRepair.HudBottomLeft, 94, 630),
+            (FrameRepair.HudBottomRight, 1160, 630), (FrameRepair.Subtitles, 640, 630) })
+        {
+            renderer.Repair = region;
+            Require(renderer.RenderMidpoint(0, PreviewUpscaler.Standard).Kind == PresentationKind.Interpolated,
+                "HUD protection disabled generation.");
+            var pixels = renderer.Readback();
+            int offset = (y * 1280 + x) * 4;
+            Require(pixels.AsSpan(offset, 128).SequenceEqual(first.Bytes.AsSpan(offset, 128)) &&
+                !plain.AsSpan(offset, 128).SequenceEqual(pixels.AsSpan(offset, 128)) &&
+                plain.AsSpan(330 * 1280 * 4 + 1280, 128).SequenceEqual(pixels.AsSpan(330 * 1280 * 4 + 1280, 128)),
+                $"Unexpected protected or exterior pixels in {region}.");
+            checks.Add(region.ToString());
+        }
+        renderer.ResetInterpolation();
+        foreach (var model in new[] { VideoModel.Standard, VideoModel.HighBitrate, VideoModel.Streaming })
+        {
+            Stage(model.ToString());
+            renderer.AiVideo = new(true, 1080, 2, model, SecondHeight: 1440, SecondQuality: 2,
+                SecondStreaming: model == VideoModel.HighBitrate);
+            renderer.Draw(first, 0);
+            Require(renderer.AiVideoOutputHeight == 1440 && renderer.AiVideoStatus.StartsWith("Double SR"),
+                renderer.AiVideoStatus);
+            var pixels = renderer.ReadbackAiVideo();
+            long evaluations = renderer.SecondPassEvaluations;
+            renderer.Draw(repeat, 0);
+            Require(renderer.SecondPassEvaluations == evaluations, "Repeated second pass.");
+            renderer.Draw(last, 0);
+            Require(renderer.SecondPassEvaluations == evaluations + 1 && !pixels.AsSpan().SequenceEqual(renderer.ReadbackAiVideo()),
+                "Second pass output stalled.");
+            renderer.AiVideo = renderer.AiVideo with { OutputHeight = 1440 };
+            renderer.Draw(first, 0);
+            Require(renderer.AiVideoOutputHeight == 1440 && renderer.AiVideoStatus.StartsWith("Single pass"),
+                "Redundant second pass was not skipped.");
+            checks.Add(model.ToString());
+        }
+        File.WriteAllText(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(new { result = "PASS", checks }));
+    }
+
+    static void CheckDlssTiming(string folder)
+    {
+        using var apartment = new Apartment();
+        using var renderer = new D3DPreview(0, 2560, 1440) { DisableFrameBudgetForDiagnostics = true };
+        renderer.DisablePhaseQueueForDiagnostics = Environment.GetCommandLineArgs().Contains("--serial-phases");
+        var hashes = new List<string>();
+        bool pixels = Environment.GetCommandLineArgs().Contains("--check-pixels");
+        var samples = new List<object>();
+        var timer = new Stopwatch();
+        var stages = new Dictionary<string, double>();
+        renderer.DiagnosticTiming = stage =>
+        {
+            stages[stage] = timer.Elapsed.TotalMilliseconds;
+            timer.Restart();
+        };
+        void Submit(int height, int pair, int step)
+        {
+            stages = new();
+            timer.Restart();
+            if (step == 0) renderer.RenderCachedFrame(0, PreviewUpscaler.Dlss);
+            else Require(renderer.RenderIntermediate(step, 4, 0, PreviewUpscaler.Dlss).Kind == PresentationKind.Interpolated,
+                "DLSS timing sample did not interpolate.");
+            Require(renderer.DlssActive, renderer.DlssFallbackReason ?? "DLSS failed.");
+            samples.Add(new { height, pair, step, ms = renderer.LastUploadDrawMs, stages });
+            if (pixels && pair <= 2) hashes.Add(Convert.ToHexString(SHA256.HashData(renderer.Readback())));
+        }
+        foreach (int height in new[] { 1440, 2160, 1440 })
+        {
+            File.WriteAllText(Path.Combine(folder, "stage.txt"), $"DLSS {height}p");
+            renderer.Resize(height * 16 / 9, height);
+            renderer.ResetInterpolation();
+            for (int pair = 0; pair <= 8; pair++)
+            {
+                using var packet = FrameGenerationDiagnostics.Pattern(pair * 12, 1920, 1080);
+                packet.Time = 10000000 + pair * packet.Duration;
+                Require(renderer.PrepareInterpolation(packet), renderer.FrameGenerationFailure ?? "Pair unavailable.");
+                if (pair > 0) for (int step = 1; step <= 3; step++) Submit(height, pair, step);
+                Submit(height, pair, 0);
+                if (pair == 0) renderer.Readback();
+            }
+        }
+        File.WriteAllText(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(new
+            { result = "PASS", renderer.PreparedPhaseHits, samples, hashes }));
+    }
+
+    static void CheckEffectSizes(string folder)
+    {
+        using var apartment = new Apartment();
+        using var renderer = new D3DPreview(0, 1920, 1080);
+        using var scene = FrameGenerationDiagnostics.Pattern(0, 1920, 1080);
+        Require(AiVideoSettings.InputSize(1920, 1080, 75) == (1440, 810)
+            && AiVideoSettings.InputSize(1080, 1920, 1) == (720, 1280)
+            && AiVideoSettings.InputSize(1280, 720, 4) == (1280, 720), "Unexpected RTX input dimensions.");
+        var sizes = new Dictionary<string, string>();
+        foreach (var model in new[] { VideoModel.Standard, VideoModel.HighBitrate })
+        foreach (int height in new[] { 1440, 2880, 3456, 4032, 4320 })
+        {
+            string key = $"{model}-{height}";
+            File.WriteAllText(Path.Combine(folder, "stage.txt"), key);
+            renderer.AiVideo = new(true, height, 2, model, height == 1440 ? 75 : 0);
+            renderer.Draw(scene, 0);
+            renderer.Readback();
+            Require(renderer.AiVideoActive && renderer.AiVideoOutputHeight == height,
+                renderer.AiVideoFallbackReason ?? $"Wrong output size for {key}.");
+            sizes[key] = renderer.AiVideoStatus;
+        }
+        File.WriteAllText(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(new { result = "PASS", sizes }));
+    }
+
+    static void CheckEffects(string folder)
+    {
+        using var apartment = new Apartment();
+        using var renderer = new D3DPreview(0, 1920, 1080);
+        using var first = FrameGenerationDiagnostics.Pattern(0, 1280, 720);
+        // A retained packet can share mutable diagnostic storage. Simulate a
+        // new capture callback with identical pixels in an independent packet.
+        using var repeat = FrameGenerationDiagnostics.Pattern(0, 1280, 720);
+        using var second = FrameGenerationDiagnostics.Pattern(8, 1280, 720);
+        var results = new Dictionary<string, object>();
+        foreach (var model in new[] { VideoModel.HighBitrate, VideoModel.Streaming, VideoModel.Deblur,
+                                     VideoModel.Denoise, VideoModel.Standard, VideoModel.HighBitrate })
+        foreach (int quality in new[] { 2, 4, 1, 3 })
+        {
+            if (model == VideoModel.Streaming && quality is 1 or 3) continue;
+            renderer.AiVideo = new(true, 1080, quality, model);
+            string key = $"{model}-{quality}";
+            File.WriteAllText(Path.Combine(folder, "stage.txt"), key);
+            renderer.Draw(first, 0);
+            if (!renderer.AiVideoActive)
+                results[key] = renderer.AiVideoFallbackReason ?? "Unavailable";
+            else
+            {
+                var pixels = renderer.ReadbackAiVideo();
+                var enhanced = renderer.Readback();
+                long evaluations = renderer.VsrEvaluations;
+                renderer.EffectStrength = .5f;
+                renderer.Draw(repeat, 0);
+                Require(renderer.VsrEvaluations == evaluations, $"Repeated inference for {key}.");
+                Require(!enhanced.AsSpan().SequenceEqual(renderer.Readback()), $"Strength did not blend pixels for {key}.");
+                renderer.EffectStrength = 1;
+                renderer.Draw(second, 0);
+                var next = renderer.ReadbackAiVideo();
+                Require(!pixels.AsSpan().SequenceEqual(next), $"Frozen output on {key}");
+                results[key] = new { renderer.AiVideoStatus, hash = Convert.ToHexString(SHA256.HashData(pixels)) };
+            }
+            File.WriteAllText(Path.Combine(folder, "effects.json"), JsonSerializer.Serialize(results));
+        }
+        Require(results.Values.All(value => value is not string), "A Video Effects model was unavailable.");
+        results["result"] = "PASS";
+        File.WriteAllText(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(results));
+    }
+
+    static object CheckTemporalStability()
+    {
+        using var apartment = new Apartment();
+        var report = new Dictionary<string, object>();
+        foreach (bool native in new[] { false, true })
+        {
+            int w = native ? 1280 : 1920, h = native ? 720 : 1080;
+            using var renderer = new D3DPreview(0, w, h);
+            byte[]? prior = null;
+            long hud = 0, pan = 0, contrast = 0, samples = 0, drift = 0;
+            int scale = native ? 2 : 3;
+            for (int i = 0; i < 32; i++)
+            {
+                using var packet = FrameGenerationDiagnostics.Pattern(4 * i, 1280, 720);
+                packet.Time = Clock.Now;
+                renderer.Draw(packet, 0, native ? PreviewUpscaler.Dlaa : PreviewUpscaler.Dlss);
+                Require(renderer.DlssActive, renderer.DlssFallbackReason ?? "DLSS inactive.");
+                var pixels = renderer.Readback();
+                if (i >= 12)
+                {
+                    for (int y = 19 * scale; y < 30 * scale; y++)
+                    for (int x = 23 * scale; x < 97 * scale; x++)
+                    {
+                        int fixedPixel = (y * w + x) * 4 + 1;
+                        int moving = ((y + h / 2) * w + x + w / 3) * 4 + 1;
+                        hud += Math.Abs(pixels[fixedPixel] - prior![fixedPixel]);
+                        contrast += Math.Abs(pixels[fixedPixel] - pixels[fixedPixel - 4]);
+                        pan += Math.Abs(pixels[moving] - prior[moving - 8 * scale]);
+                        drift += Math.Abs(pixels[moving] - packet.Bytes[((2 * (y + h / 2) / scale) * 1280 + 2 * (x + w / 3) / scale) * 4 + 1]);
+                        samples++;
+                    }
+                }
+                prior = pixels;
+            }
+            report[native ? "dlaa" : "dlss"] = new { staticChange = (double)hud / samples,
+                motionChange = (double)pan / samples, detail = (double)contrast / samples,
+                sourceError = (double)drift / samples, renderer.DlssEvaluations };
+        }
+        report["result"] = "PASS";
+        return report;
+    }
+
+    static object CheckDlss(string folder)
+    {
+        using var first = TestSignal.Frame(0, 1280, 720);
+        using var repeat = TestSignal.Frame(0, 1280, 720);
+        using var second = TestSignal.Frame(1, 1280, 720);
+        using var third = TestSignal.Frame(2, 1280, 720);
+        using var renderer = new D3DPreview(0, 1920, 1080) { ForceRtxVideoUnavailable = true };
+        renderer.Draw(first, 0, PreviewUpscaler.Enhanced);
+        var fallback = renderer.Readback();
+        renderer.Draw(first, 0, PreviewUpscaler.Dlss);
+        Require(!renderer.DlssActive && renderer.DlssFallbackReason != null
+            && fallback.AsSpan().SequenceEqual(renderer.Readback()), "DLSS fallback altered Normal preview.");
+        renderer.ForceRtxVideoUnavailable = false;
+        renderer.Draw(first, 0);
+        var standard = renderer.Readback();
+        renderer.Draw(first, 0, PreviewUpscaler.Dlss);
+        if (!renderer.DlssActive)
+        {
+            Require(renderer.DlssFallbackReason != null && fallback.AsSpan().SequenceEqual(renderer.Readback()),
+                "DLSS reported neither valid output nor a working fallback.");
+            return new { Active = false, renderer.DlssFallbackReason, Fallback = "pass" };
+        }
+
+        var initial = renderer.Readback();
+        Require(!initial.AsSpan().SequenceEqual(standard) && !initial.AsSpan().SequenceEqual(fallback),
+            "Reported DLSS output matches the unprocessed or fallback image.");
+        renderer.Draw(repeat, 0, PreviewUpscaler.Dlss);
+        Require(renderer.DlssEvaluations == 1 && initial.AsSpan().SequenceEqual(renderer.Readback()),
+            "A repeated DLSS frame advanced temporal history.");
+        renderer.EffectStrength = .5f;
+        renderer.Draw(repeat, 0, PreviewUpscaler.Dlss);
+        Require(renderer.DlssEvaluations == 1 && !initial.AsSpan().SequenceEqual(renderer.Readback()),
+            "Strength did not blend the cached DLSS frame.");
+        renderer.EffectStrength = 1;
+        renderer.Draw(second, 0, PreviewUpscaler.Dlss);
+        renderer.Draw(third, 0, PreviewUpscaler.Dlss);
+        var moving = renderer.Readback();
+        Require(renderer.DlssActive && renderer.DlssEvaluations == 3 && renderer.DlssFlowEvaluations > 0
+            && !moving.AsSpan().SequenceEqual(initial), renderer.DlssFallbackReason ?? "DLSS motion history failed.");
+        SavePng(Path.Combine(folder, "dlss-1080.png"), moving, 1920, 1080);
+        var status = renderer.DlssStatus;
+        long flowCount = renderer.DlssFlowEvaluations;
+        renderer.Dlss = new(ScalingMotion: DlssMotion.Zero);
+        renderer.Draw(first, 0, PreviewUpscaler.Dlss);
+        renderer.Draw(second, 0, PreviewUpscaler.Dlss);
+        Require(renderer.DlssActive && renderer.DlssFlowEvaluations == flowCount &&
+            renderer.DlssEvaluations == 5, "Zero-vector DLSS did not bypass flow.");
+        var presets = new List<string>();
+        for (int model = 0; model < 3; model++)
+        {
+            renderer.Dlss = new(model, 1, model + 1);
+            renderer.Draw(second, 0, PreviewUpscaler.Dlaa);
+            Require(renderer.DlssActive && renderer.DlssStatus.Contains("1280×720"), renderer.DlssFallbackReason ?? "Forced DLAA changed dimensions.");
+            presets.Add(renderer.DlssStatus);
+            renderer.Draw(first, 0, PreviewUpscaler.Dlss);
+            Require(renderer.DlssActive && renderer.DlssStatus.Contains("2560×1440"), renderer.DlssFallbackReason ?? "DLSS target was ignored.");
+            presets.Add(renderer.DlssStatus);
+        }
+        var dlaaSizes = new List<string>();
+        foreach (var (index, height) in new[] { (3, 1440), (4, 2160), (2, 1080), (0, 720) })
+        {
+            File.WriteAllText(Path.Combine(folder, "stage.txt"), $"DLAA at {height}p");
+            renderer.Dlss = new(Target: 2, DlaaTarget: index);
+            renderer.Draw(first, 0, PreviewUpscaler.Dlaa);
+            var sample = renderer.Readback();
+            renderer.Draw(second, 0, PreviewUpscaler.Dlaa);
+            Require(renderer.DlssActive && renderer.DlssStatus.StartsWith($"DLAA · K · {height * 16 / 9}×{height}")
+                && !sample.AsSpan().SequenceEqual(renderer.Readback()), renderer.DlssFallbackReason ?? "DLAA size or motion failed.");
+            dlaaSizes.Add(renderer.DlssStatus);
+        }
+        Require(new DlssSettings(DlaaTarget: 1).Output(1080, 1920, 640, 360, true) == (720, 1280)
+            && new DlssSettings(DlaaTarget: 3).Output(640, 480, 640, 360, true) == (1920, 1440)
+            && DlssSettings.Validate(0, 0, 0, dlaaTarget: 99).DlaaTarget == 0, "DLAA aspect ratio or preference validation failed.");
+        renderer.Dlss = DlssSettings.Default;
+        renderer.Draw(first, 0);
+        Require(!renderer.DlssActive && standard.AsSpan().SequenceEqual(renderer.Readback()),
+            "Leaving DLSS changed Standard preview pixels.");
+        renderer.Resize(1280, 720);
+        renderer.Draw(first, 0, PreviewUpscaler.Dlss);
+        Require(renderer.DlssActive && renderer.DlssStatus.StartsWith("DLAA", StringComparison.Ordinal),
+            renderer.DlssFallbackReason ?? "Native resolution failed to select DLAA.");
+        Require(new DlssSettings(Prescale: 2).Input(3840, 2160) == (1600, 900)
+            && new DlssSettings(Prescale: 1).Input(1080, 1920) == (720, 1280)
+            && new DlssSettings(Prescale: 4).Input(1280, 720) == (1280, 720)
+            && DlssSettings.Validate(0, 0, 0, prescale: 49).Prescale == 0, "Invalid DLSS pre-scale.");
+        renderer.Dlss = new(Prescale: 75);
+        renderer.Draw(first, 0, PreviewUpscaler.Dlss);
+        renderer.Draw(second, 0, PreviewUpscaler.Dlss);
+        Require(renderer.DlssActive && renderer.DlssStatus.Contains("960×540 → 1280×720"),
+            renderer.DlssFallbackReason ?? "Pre-scaling a native-sized preview failed.");
+        renderer.Draw(second, 0, PreviewUpscaler.Dlaa);
+        Require(renderer.DlssActive && renderer.DlssStatus.StartsWith("DLAA · K · 1280×720"),
+            "DLSS pre-scale leaked into DLAA.");
+        renderer.Dlss = DlssSettings.Default;
+        renderer.AiVideo = new(true, 1440, 3);
+        renderer.Draw(second, 0, PreviewUpscaler.Dlss);
+        Require(renderer.AiVideoActive && !renderer.DlssActive && renderer.AiVideoOutputHeight == 1440,
+            renderer.AiVideoFallbackReason ?? "AI Video failed to take over from DLSS.");
+        renderer.AiVideo = AiVideoSettings.Off;
+        renderer.Draw(third, 0, PreviewUpscaler.Dlss);
+        Require(renderer.DlssActive && !renderer.AiVideoActive,
+            renderer.DlssFallbackReason ?? "DLSS failed to resume after AI Video.");
+
+        using var a = FrameGenerationDiagnostics.Pattern(0, 1920, 1080);
+        using var b = FrameGenerationDiagnostics.Pattern(12, 1920, 1080);
+        a.Time = Clock.Now;
+        b.Time = a.Time + a.Duration;
+        var motion = new List<object>();
+        foreach (int height in new[] { 1440, 2160 })
+        {
+            File.WriteAllText(Path.Combine(folder, "stage.txt"), $"DLSS + NVOF at {height}p");
+            renderer.Resize(height * 16 / 9, height);
+            renderer.ResetInterpolation();
+            Require(renderer.PrepareInterpolation(a), renderer.FrameGenerationFailure ?? "DLSS pair setup failed.");
+            renderer.RenderCachedFrame(0, PreviewUpscaler.Dlss);
+            Require(renderer.DlssActive && renderer.DlssStatus.Contains($"×{height}", StringComparison.Ordinal),
+                renderer.DlssFallbackReason ?? "DLSS target did not follow the viewport.");
+            byte[] before = renderer.Readback();
+            Require(renderer.PrepareInterpolation(b) && renderer.CanGenerateMidpoint && renderer.HardwareOpticalFlowActive,
+                renderer.OpticalFlowFallbackReason ?? renderer.FrameGenerationFailure ?? renderer.FrameGenerationDetail);
+            long evaluations = renderer.DlssEvaluations, flows = renderer.DlssFlowEvaluations;
+            double[] phaseMs = new double[3];
+            for (int step = 1; step <= 3; step++)
+            {
+                var frame = renderer.RenderIntermediate(step, 4, 0, PreviewUpscaler.Dlss);
+                phaseMs[step - 1] = renderer.LastUploadDrawMs;
+                Require(frame.Kind == PresentationKind.Interpolated && renderer.DlssActive,
+                    renderer.DlssFallbackReason ?? $"Generated phase {step} failed at {height}p.");
+            }
+            renderer.RenderCachedFrame(0, PreviewUpscaler.Dlss);
+            byte[] after = renderer.Readback();
+            Require(renderer.DlssEvaluations == evaluations + 4 && renderer.DlssFlowEvaluations > flows
+                && !before.AsSpan().SequenceEqual(after), "DLSS output stalled during motion.");
+            motion.Add(new { Height = height, PhaseSubmissionMs = phaseMs, MotionPairs = renderer.DlssFlowEvaluations - flows,
+                SourceSubmissionMs = renderer.LastUploadDrawMs });
+        }
+        renderer.SuspendEnhancements();
+        Require(!renderer.DlssActive, "Suspension kept the DLSS session active.");
+        return new { Active = true, Status = status, renderer.DlssEvaluations, renderer.DlssFlowEvaluations,
+            NativeDlaa = "pass", DlaaSizes = dlaaSizes, Fallback = "pass", Toggle = "pass", Repeat = "pass",
+            AiVideoOverride = "pass", Presets = presets, Interpolation = motion };
+    }
+
     static object CheckRepeatedCapture(Packet scene)
     {
         using var other = Copy(scene);
@@ -343,6 +844,66 @@ internal static class UpscalingDiagnostics
             string legacy = JsonSerializer.Serialize(new { Folder = folder, Resolution = 0, Bitrate = 1, Sharpness = .25 });
             main.DiagnosticApplySettingsJson(legacy);
             Require(main.DiagnosticUpscaler == PreviewUpscaler.Standard && main.DiagnosticEmbedded.Upscaler == PreviewUpscaler.Standard, "Older settings did not retain Standard preview.");
+            main.HudArea.SelectedIndex = 6;
+            main.HudCenter.IsChecked = main.HudLowerRight.IsChecked = main.RestoreHud.IsChecked = true;
+            string multiple = main.DiagnosticSettingsJson;
+            main.DiagnosticApplySettingsJson(legacy);
+            Require(!main.DiagnosticEmbedded.RestoreHud && (main.DiagnosticEmbedded.Repair & FrameRepair.FixedAreas) == 0,
+                "Older settings enabled area restoration.");
+            main.DiagnosticApplySettingsJson(multiple);
+            Require(main.DiagnosticEmbedded.RestoreHud && main.HudRegions.Visibility == Visibility.Visible &&
+                (main.DiagnosticEmbedded.Repair & FrameRepair.HudRegions) == (FrameRepair)(17 << 13),
+                "Multiple protected areas were not restored.");
+            main.DiagnosticApplySettingsJson(legacy);
+            main.AiModel.SelectedIndex = (int)VideoModel.Streaming;
+            main.SecondResolution.SelectedIndex = 2;
+            main.SecondModel.SelectedIndex = 5;
+            main.HudArea.SelectedIndex = 4;
+            main.VfgFlowChoice.SelectedIndex = 2;
+            main.HoldSubtitles.IsChecked = true;
+            main.AutoHud.IsChecked = true;
+            main.SmartSr.IsChecked = true;
+            main.EffectStrength.Value = .75;
+            main.AiVideoResolution.SelectedIndex = 8;
+            main.AiPrescale.SelectedValue = 75;
+            main.StreamingQuality.SelectedIndex = 1;
+            var streamSettings = main.DiagnosticSettingsJson;
+            main.DiagnosticApplySettingsJson(legacy);
+            main.DiagnosticApplySettingsJson(streamSettings);
+            Require(main.DiagnosticEmbedded.Repair.HasFlag(FrameRepair.AutoHud) && main.DiagnosticAiVideo.Smart &&
+                !main.DiagnosticAiVideo.SmartActive && main.SmartSr.Visibility == Visibility.Collapsed,
+                "HUD detection or Smart SR mode selection did not round-trip.");
+            Require(main.DiagnosticAiVideo is { SecondHeight: 2160, SecondLevel: 23 } &&
+                main.DiagnosticEmbedded.MediumFlowHeight == 864 &&
+                main.DiagnosticEmbedded.Repair.HasFlag(FrameRepair.Subtitles) &&
+                (main.DiagnosticEmbedded.Repair & FrameRepair.HudMask) == FrameRepair.HudBottomLeft,
+                "HUD and second pass settings did not round-trip.");
+            Require(main.DiagnosticEmbedded.EffectStrength == .75f &&
+                main.DiagnosticAiVideo is { Model: VideoModel.Streaming, Level: 23, Prescale: 75, OutputHeight: 4320 } &&
+                main.AiVideoQuality.Visibility == Visibility.Collapsed, "Streaming quality did not round-trip.");
+            main.AiModel.SelectedIndex = (int)VideoModel.Deblur;
+            Require(main.AiVideoResolution.Visibility == Visibility.Collapsed && main.AiInputOptions.Visibility == Visibility.Collapsed &&
+                main.DiagnosticAiVideo.Target(1280,720,2560,1440) == (1280,720), "Deblur did not preserve native dimensions.");
+            main.DiagnosticApplySettingsJson(legacy);
+            main.DiagnosticSelectUpscaler(PreviewUpscaler.Dlaa);
+            Require(main.DlaaResolutionControls.IsVisible && !main.DlssResolutionControls.IsVisible &&
+                main.DlaaTarget.SelectedIndex == 0, "DLAA resolution did not default to Native.");
+            main.DlaaTarget.SelectedIndex = 3;
+            main.DiagnosticSelectUpscaler(PreviewUpscaler.Dlss);
+            main.DlssTarget.SelectedIndex = 2;
+            main.DlssPrescale.SelectedValue = 73;
+            main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Vfg2x);
+            main.ReduceFlicker.IsChecked = true;
+            main.RepairBorders.IsChecked = true;
+            var targets = main.DiagnosticSettingsJson;
+            main.DiagnosticApplySettingsJson(legacy);
+            main.DiagnosticApplySettingsJson(targets);
+            Require(main.DlssResolutionControls.IsVisible && !main.DlaaResolutionControls.IsVisible &&
+                main.DiagnosticEmbedded.Dlss is { Target: 2, DlaaTarget: 3, Prescale: 73 }, "DLSS and DLAA targets failed to round-trip.");
+            Require(main.FrameRepairOptions.IsVisible && main.DiagnosticEmbedded.Repair ==
+                (FrameRepair.Refine | FrameRepair.Borders | FrameRepair.Flicker), "Neural repair choices failed to round-trip.");
+            main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Off);
+            Require(!main.FrameRepairOptions.IsVisible, "Neural options remained visible in standard mode.");
             main.DiagnosticSelectUpscaler(PreviewUpscaler.Enhanced); string saved = main.DiagnosticSettingsJson;
             using (var json = JsonDocument.Parse(saved)) Require(json.RootElement.GetProperty("Upscaling").GetInt32() == 1, "Enhanced preference was not serialized.");
             main.DiagnosticSelectUpscaler(PreviewUpscaler.Standard); main.DiagnosticApplySettingsJson(saved);
@@ -350,6 +911,9 @@ internal static class UpscalingDiagnostics
             main.DiagnosticPrepareInput(); await main.DiagnosticConnectFullscreen(maximize: false);
             await Wait(() => main.DiagnosticPreview?.EnhancedUpscalingActive == true);
             Require(main.DiagnosticPreview!.Upscaler == PreviewUpscaler.Enhanced, "New fullscreen host ignored the upscaling preference.");
+            main.DlaaTarget.SelectedIndex = 4;
+            Require(main.DiagnosticPreview.Dlss.DlaaTarget == 4 && main.DiagnosticEmbedded.Dlss.DlaaTarget == 4,
+                "Changing DLAA size did not reach both preview hosts.");
             main.DiagnosticSelectUpscaler(PreviewUpscaler.Standard);
             await Wait(() => main.DiagnosticPreview?.EnhancedUpscalingActive == false);
             Require(main.DiagnosticEmbedded.Upscaler == PreviewUpscaler.Standard, "Changing fullscreen upscaling did not update the retained windowed host.");

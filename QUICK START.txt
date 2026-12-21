@@ -10,7 +10,8 @@ Close the older running copy, then open XenoCapture.exe.
 Keep the gpu folder beside the executable.
 Click Play to start in the embedded preview.
 Choose a monitor under Output > Fullscreen display, then press Fullscreen or F11.
-Hover the top-right corner of fullscreen and click Exit fullscreen, or press Esc or F11.
+Move the pointer to the top center to reveal window controls.
+To exit fullscreen, use the top center, top-right corner, Esc or F11.
 If the main window is on another monitor, click Exit fullscreen there.
 Smooth jagged edges in fullscreen is on by default under Output.
 Use Feedback in the top bar to control animations, including the fullscreen pop, and interface sounds.
@@ -39,36 +40,67 @@ the phone if you no longer need it. Keep the android folder beside the app.
 EXPERIMENTAL AI UPSCALING (preview only, off by default)
 The app starts with Preview upscaling > Standard · Fast scaling.
 Output > AI Video Super Resolution > enable the switch.
-Choose Auto, 720p, 1080p, 1440p or 4K processing, then Performance,
-Balanced, High or Ultra quality. High is the starting quality.
-The status shows the actual enhanced dimensions. Aspect ratio is kept;
-higher-resolution inputs are not reduced. A smaller window fits the
-processed image back to its visible size.
+Start with Standard or try High bitrate for clean HDMI game capture.
+Streaming offers Balanced and Ultra for compressed video. Deblur and
+Denoise work at the original size. The extra models require the optional
+NVIDIA Video Effects runtime. Check the status as each model loads.
+Choose Auto or 1440p first. Fixed targets go up to 8K. Leave RTX input
+pre-scale off for best detail. Higher resolutions can reduce frame rate.
+If the console already enlarged the picture, try Smart SR · Detect render
+size with Standard and the second pass off. It replaces manual pre-scale.
+Watch the estimated size in the preview. Switch it off if details soften.
+Lower AI effect strength to blend in the original image with RTX Video,
+DLSS or DLAA. The slider does not reduce GPU work.
 
 The filter uses NVIDIA RTX Video Super Resolution on a compatible RTX GPU.
-It temporarily takes priority over Standard / Normal / RTX Video.
+It takes priority over all Preview upscaling choices.
 Turning it off restores your selection. Recording/audio are independent.
 First use initializes the model. Higher quality/resolution costs GPU work.
+For two passes, try Standard at 1080p and Second RTX pass at 1440p
+with High bitrate · Balanced. Choose a larger target for the second
+pass or Xeno will keep the first result. Leave it off for lower GPU use.
 
-With frame generation off, the preview uses the next available display
-slot and selects the latest capture, including after a fullscreen resize.
-Sync preview to display is on by default under Output. On displays
-with at least twice the capture rate, it can hold an early frame for
-up to 2 ms. Fullscreen can hold for up to one refresh interval (6 ms
-maximum) to align frames when DXGI timing is available.
-Choose Frame generation > Gap recovery to fill isolated late-frame gaps
-with one predicted image. It needs display refresh of at least twice the
-capture rate and supports up to 1080p input.
+DLSS AND DLAA (experimental, supported RTX GPUs)
+Turn AI Video Super Resolution off. Under Preview upscaling, choose DLSS
+Super Resolution for enlargement or DLAA for anti-aliasing. Try model K.
+DLAA defaults to Native. Choose a processing size from 720p through 8K
+to resize before anti-aliasing. DLSS remembers its own Auto or QHD to 8K
+target. Leave DLSS input pre-scale off to retain the most source detail.
+The quality hint leaves the capture resolution unchanged. Xeno estimates
+motion from the picture. Check the status for the active mode.
+Choose a fixed processing resolution to avoid model changes when resizing.
+The preview continues during DLSS runtime startup.
+
+Sync preview to display is on by default. With frame generation off,
+use a display running at least twice the capture rate. If delivery stays
+uneven, Xeno can hold early frames for up to 2 ms with any upscaler.
+For 59.94 or 60 FPS on a 120, 180 or 240 Hz display, try Steady fullscreen
+cadence to absorb more jitter. It allows up to half a capture interval
+or 8 ms, whichever is shorter. Turn sync off to skip these waits.
 
 EXPERIMENTAL FRAME GENERATION (preview only, off by default)
-Choose Predictive 60, 120 or 180 FPS to try motion prediction. Fresh
-captures take priority and prediction fills spare display slots without
-waiting for a future frame. The screen refresh and GPU limit the rate.
-For sharper enlarged video, choose Preview upscaling > Normal.
-
-Choose Adaptive 2x, 3x or 4x for buffered interpolation.
+Try Adaptive 2x through 8x or Auto to match the display.
+For 60 FPS on a 180 Hz display, try Adaptive 3x. Camera pan appears
+in the status when Xeno detects steady horizontal or vertical movement.
+Smooth 2x helps with uneven 30 FPS games in a 60 FPS signal.
+DLSS 2x / 3x / 4x / 6x requires a compatible NVIDIA GPU and driver.
+NVIDIA VFG offers 2x through 8x, Auto and Smooth 2x. Start with Medium.
+VFG Medium flow resolution defaults to 540p. Try 720p, 864p or 1080p
+for more motion detail if your GPU can sustain the target frame rate.
+Under Protected HUD areas, choose Multiple areas to combine the center
+and corners. Hold lower subtitle area protects bottom-center captions.
+The background inside each area also stays at the original frame rate.
+Turn on Keep HUD free of preview effects to bypass sharpening and
+upscaling in those areas, even when frame generation is off.
+Try Auto-detect HUD edges for wobbly text or icons anywhere on screen.
+It looks for stationary edges and can miss moving or translucent graphics.
+If the GPU falls behind, watch the status for a lower multiplier.
+RIFE 2x / 3x uses DirectML. Allow a few seconds for model setup.
+Try Repair screen borders for edge artifacts during camera pans.
+Reduce flicker limits brightness changes in nearly stationary details.
+Check the active engine and FPS. High targets can trigger fallback.
 Leave Force 30 FPS game cadence off for automatic content detection.
-30 FPS games target 60 / 90 / 120 FPS; 60 FPS games target 120 / 180 / 240.
+At 2x, 30 FPS games target 60 FPS and 60 FPS games target 120 FPS.
 The screen must support the target, and the GPU must finish processing
 within that interval. The counter separates shown, generated and input FPS.
 Adaptive interpolation adds one content frame of buffering. Motion checks preserve

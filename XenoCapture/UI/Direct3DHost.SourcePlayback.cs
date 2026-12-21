@@ -39,10 +39,14 @@ internal sealed partial class Direct3DHost
             if (!WaitForFrameSlot() || !IsActive() || !IsCurrentMode(requested)) return;
             // ResizeBuffers can stall. Keep the capture slot replaceable until it completes.
             PrepareDraw();
-            uint clockInterval = steadySource ? FullscreenSourceCadence.RefreshInterval(capture.Duration, refreshHz) : 0;
-            if (clockInterval == 0) steadyCadence = default;
-            bool prepareAhead = host.isFullscreen && paceSource && (Renderer.AiVideo.Enabled || clockInterval != 0)
-                && !entryAnimating && !sourcePacingTimerUnavailable;
+            // Start the draw on arrival. Only the remaining portion of a learned
+            // capture deadline can delay presentation, in preview or fullscreen.
+            bool canWait = paceSource && !entryAnimating && !sourcePacingTimerUnavailable;
+            bool useCaptureCadence = canWait && (requested == FrameGenerationMode.Off
+                ? SourceFramePacing.HasRefreshHeadroom(refreshHz, capture.Duration)
+                : steadySource && FullscreenSourceCadence.RefreshInterval(capture.Duration, refreshHz) != 0);
+            if (!useCaptureCadence) steadyCadence = default;
+            bool prepareAhead = useCaptureCadence || (canWait && host.isFullscreen && Renderer.AiVideo.Enabled);
             if (paceSource && !prepareAhead && WaitForSourcePacing()) return;
 
             host.DiagnosticBeforeFrameLatch?.Invoke();
@@ -53,11 +57,10 @@ internal sealed partial class Direct3DHost
                 return;
             }
 
-            bool useSteadyCadence = prepareAhead && clockInterval != 0
-                && FullscreenSourceCadence.RefreshInterval(frame.Duration, refreshHz) != 0;
-            if (useSteadyCadence) host.DiagnosticSteadySourceDraw?.Invoke();
-            long sourceDue = useSteadyCadence
-                ? steadyCadence.Deadline(frame.Time, frame.Duration, consumedArrival, refreshHz)
+            bool steady = useCaptureCadence && steadySource && FullscreenSourceCadence.RefreshInterval(frame.Duration, refreshHz) != 0;
+            if (steady) host.DiagnosticSteadySourceDraw?.Invoke();
+            long sourceDue = useCaptureCadence
+                ? steadyCadence.Deadline(frame.Time, frame.Duration, consumedArrival, refreshHz, steady)
                 : prepareAhead ? SourcePacingDeadline(frame, consumedArrival, LastSourceDisplayTime(), prepareAhead: true) : 0;
 
             long featureCreations = Renderer.VsrFeatureCreations;
@@ -69,13 +72,13 @@ internal sealed partial class Direct3DHost
             // Refresh at most once after a long draw so bursts cannot starve presentation.
             using var fresh = RefreshAfterAiStartup(featureCreations, frame.Duration)
                 ?? (Clock.Now - consumedArrival >= Math.Max(50_000, frame.Duration) ? TakeLatestFrame() : null);
-            bool supersededDuringHold = fresh == null && WaitAfterSourceDraw(requested, sourceDue, useSteadyCadence);
-            using var replacement = fresh == null && (useSteadyCadence || supersededDuringHold) ? TakeLatestFrame() : null;
+            bool supersededDuringHold = fresh == null && WaitAfterSourceDraw(requested, sourceDue, steady);
+            using var replacement = fresh == null && (useCaptureCadence || supersededDuringHold) ? TakeLatestFrame() : null;
             var newest = fresh ?? replacement;
             if (newest != null)
             {
-                if (useSteadyCadence)
-                    sourceDue = steadyCadence.Deadline(newest.Time, newest.Duration, consumedArrival, refreshHz);
+                if (useCaptureCadence)
+                    sourceDue = steadyCadence.Deadline(newest.Time, newest.Duration, consumedArrival, refreshHz, steady);
                 DrawSourceFrame(newest, prediction, predicting, false, ref predictionInterval);
             }
             if (!IsActive()) return;
@@ -86,11 +89,11 @@ internal sealed partial class Direct3DHost
             bool accepted = Present(new PresentedFrame(shown.Time, shown.Duration));
             if (accepted && (requested == FrameGenerationMode.Off || prediction.RecoveringGaps))
             {
-                uint? presentCount = !useSteadyCadence && host.isFullscreen && paceSource && !entryAnimating
+                uint? presentCount = !useCaptureCadence && host.isFullscreen && paceSource && !entryAnimating
                     && SourceFramePacing.HasRefreshHeadroom(refreshHz, shown.Duration) ? Renderer.LastPresentCount() : null;
                 sourcePacing = new(shown.Time, shown.Duration, consumedArrival, presentCount);
             }
-            if (predicting) SchedulePrediction(accepted, prediction, predictionInterval, useSteadyCadence ? sourceDue : 0);
+            if (predicting) SchedulePrediction(accepted, prediction, predictionInterval, useCaptureCadence ? sourceDue : 0);
         }
 
         long GetPredictionInterval(PredictionMode mode, long contentPeriod) => mode.RecoveringGaps

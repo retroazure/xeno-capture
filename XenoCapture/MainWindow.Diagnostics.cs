@@ -33,7 +33,7 @@ public partial class MainWindow
     internal bool DiagnosticAiControlsEnabled=>AiVideoControls.IsEnabled;
     internal void DiagnosticSelectAiVideo(bool enabled,int height=0,int quality=3)
     {
-        AiVideoResolution.SelectedIndex=height switch{720=>1,1080=>2,1440=>3,2160=>4,_=>0};
+        AiVideoResolution.SelectedIndex = Math.Max(0, Array.IndexOf(AiVideoSettings.Heights, height));
         AiVideoQuality.SelectedIndex=Math.Clamp(quality-1,0,3);AiVideoToggle.IsChecked=enabled;
     }
     internal bool DiagnosticCapped30Game => SelectedCapped30Game;
@@ -41,7 +41,14 @@ public partial class MainWindow
     internal FrameGenerationMode DiagnosticFrameGeneration => SelectedFrameGeneration;
     internal void DiagnosticSetSourcePacing(bool enabled) => SourcePacingToggle.IsChecked = enabled;
     internal void DiagnosticSetSteadyFullscreenPacing(bool enabled) => SteadyFullscreenPacingToggle.IsChecked = enabled;
-    internal void DiagnosticSelectFrameGeneration(FrameGenerationMode mode) => PreviewFrameGeneration.SelectedIndex = (int)mode;
+    FrameGenerationMode? diagnosticFrameGenerationOverride;
+    internal void DiagnosticSelectFrameGeneration(FrameGenerationMode mode)
+    {
+        int index = FrameGenerationPolicy.SelectionIndex(mode);
+        diagnosticFrameGenerationOverride = mode != FrameGenerationMode.Off && index == 0 ? mode : null;
+        if (PreviewFrameGeneration.SelectedIndex == index) ApplyFrameGeneration();
+        else PreviewFrameGeneration.SelectedIndex = index;
+    }
     internal PreviewUpscaler DiagnosticUpscaler => SelectedUpscaler;
     internal XenoCapture.UI.Direct3DHost DiagnosticEmbedded => embeddedPreview;
     internal void DiagnosticSelectUpscaler(PreviewUpscaler mode) => PreviewUpscaling.SelectedIndex = (int)mode;
@@ -119,6 +126,18 @@ public partial class MainWindow
         var window = new MainWindow(false, false, null);
         try
         {
+            foreach (var mode in FrameGenerationPolicy.Choices.ToArray())
+            {
+                window.ApplyPreferences(window.CurrentPreferences() with { Interpolation = (int)mode, MotionQuality = 4,
+                    Upscaling = (int)PreviewUpscaler.Dlss, DlssScalingMotion = 2, DlssGenerationMotion = 1 });
+                if (window.SelectedFrameGeneration != mode || window.CurrentPreferences().Interpolation != (int)mode
+                    || window.CurrentPreferences().DlssScalingMotion != 2 || window.CurrentPreferences().DlssGenerationMotion != 1
+                    || window.embeddedPreview.MotionQuality != MotionQuality.HighMedium || window.SelectedUpscaler != PreviewUpscaler.Dlss)
+                    throw new InvalidOperationException("Motion or DLSS preference failed to load.");
+            }
+            window.ApplyPreferences(window.CurrentPreferences() with { Interpolation = 7, MotionQuality = 99 });
+            if (window.SelectedFrameGeneration != FrameGenerationMode.Off || window.SelectedMotionQuality != MotionQuality.Auto)
+                throw new InvalidOperationException("Obsolete motion settings enabled a new feature.");
             window.DiagnosticSelectUpscaler(PreviewUpscaler.RtxVideo);
             window.DiagnosticSelectAiVideo(true, 1080, 3);
             window.ApplyStartupPreferences(window.CurrentPreferences());
@@ -191,6 +210,7 @@ public partial class MainWindow
             Require(main.FeedbackPopup.IsOpen && main.FeedbackPopup.PopupAnimation == System.Windows.Controls.Primitives.PopupAnimation.None,
                 "The feedback menu did not open with reduced motion.");
             main.FeedbackPopup.IsOpen = false;
+            await main.CheckWindowChrome(Capture);
             main.ApplyPreferences(saved!);
             Require(main.folder == saved!.Folder, "A custom recording path did not survive the migration.");
             foreach (var cue in Enum.GetValues<UI.InterfaceCue>())
@@ -222,6 +242,7 @@ public partial class MainWindow
             var reducedMotion = await CheckFullscreenEntry(false, secondDisplay?.Bounds,
                 exit: _ => main.FullscreenButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent)));
             await Task.Run(PreviewDiagnostics.Run);
+            await CheckFullscreenClose();
             var entry = new { animationEnabledByWindows = SystemParameters.ClientAreaAnimation,
                 animatedFrames = animated.Frames, animatedRegionUpdates = animated.WindowRegionUpdates,
                 reducedMotionFrames = reducedMotion.Frames, reducedMotionRegionUpdates = reducedMotion.WindowRegionUpdates,
@@ -256,6 +277,30 @@ public partial class MainWindow
             png.Save(file);
         }
 
+        async Task CheckFullscreenClose()
+        {
+            sources.Enqueue(new TestCaptureBackend { Produce = true, OneFrame = true });
+            main.MotionToggle.IsChecked = false;
+            main.DiagnosticPrepareInput();
+            long before = main.DiagnosticPresented;
+            await main.DiagnosticConnect();
+            await WaitForFrames(before, 1);
+            await main.ToggleFullscreenOnDisplay(main.ResolveFullscreenBounds);
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Loaded);
+            var window = main.fullscreen!;
+            var host = main.fullscreenPreview!;
+            int x = main.ResolveFullscreenBounds().Width / 2;
+            SendDiagnosticWindowMessage(host.Handle, 0x0200, 0, (nint)((3 << 16) | x));
+            var panel = window.DiagnosticExitButton?.Parent as System.Windows.Controls.StackPanel;
+            Require(panel?.Children.Count == 3, "Missing fullscreen close button.");
+            main.Closed += (_, _) => main.diagnosticClosed.TrySetResult();
+            ((System.Windows.Controls.Button)panel!.Children[2]).RaiseEvent(
+                new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            await main.diagnosticClosed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(!window.IsVisible && !main.IsVisible && !main.DiagnosticActive && window.DiagnosticExitButton == null,
+                "Closing from fullscreen left a window, overlay or session running.");
+        }
+
         async Task CheckFullscreenDisplays()
         {
             foreach (var screen in System.Windows.Forms.Screen.AllScreens)
@@ -264,7 +309,9 @@ public partial class MainWindow
                 main.RefreshFullscreenDisplays();
                 Require(main.FullscreenDisplay.SelectedItem is DisplayChoice { Device: var device } && device == screen.DeviceName,
                     "The display selector did not restore a connected monitor.");
-                var window = new UI.PreviewWindow(new UI.Direct3DHost(new UI.PreviewRendererHandoff()), displayBounds: main.ResolveFullscreenBounds)
+                var testHost = new UI.Direct3DHost(new UI.PreviewRendererHandoff());
+                var window = new UI.PreviewWindow(testHost, displayBounds: main.ResolveFullscreenBounds,
+                    exitFullscreen: _ => throw new InvalidOperationException("Minimize requested an exit."))
                 {
                     Width = 640, Height = 360, WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize,
                     ShowActivated = false, ShowInTaskbar = false, Owner = main
@@ -273,6 +320,19 @@ public partial class MainWindow
                 {
                     window.Show();
                     await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Loaded);
+                    int deviceX = screen.Bounds.Width / 2;
+                    SendDiagnosticWindowMessage(testHost.Handle, 0x0200, 0, (nint)((3 << 16) | deviceX));
+                    var panel = window.DiagnosticExitButton?.Parent as System.Windows.Controls.StackPanel;
+                    Require(panel?.Children.Count == 3, "The fullscreen actions were missing.");
+                    ((System.Windows.Controls.Button)panel!.Children[0]).RaiseEvent(
+                        new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                    await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                    Require(main.WindowState == WindowState.Minimized && window.DiagnosticExitButton == null,
+                        "Fullscreen minimize did not dismiss the overlay and minimize the owner.");
+                    SystemCommands.RestoreWindow(main);
+                    await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                    Require(main.WindowState == WindowState.Normal && window.IsVisible && window.DiagnosticExitButton == null,
+                        "Restoring from fullscreen minimize lost the preview or left a stale overlay.");
                     var topLeft = window.PointToScreen(new Point());
                     var bottomRight = window.PointToScreen(new Point(window.ActualWidth, window.ActualHeight));
                     Require(Math.Abs(topLeft.X - screen.Bounds.Left) <= 1 && Math.Abs(topLeft.Y - screen.Bounds.Top) <= 1
@@ -309,6 +369,14 @@ public partial class MainWindow
             Move(width / 2, height / 2);
             Require(window.DiagnosticExitButton == null, "The fullscreen exit control was visible outside the corner.");
             bool previewWasActive = window.IsActive, mainWasActive = main.IsActive;
+            Move(width / 2, 3);
+            Require(window.DiagnosticExitButton != null, "The fullscreen controls did not reveal at the top center.");
+            var centerButton = window.DiagnosticExitButton!;
+            centerButton.UpdateLayout();
+            var center = centerButton.PointToScreen(new Point(centerButton.ActualWidth / 2, 0));
+            Require(Math.Abs(center.X - host.PointToScreen(new Point(host.ActualWidth / 2, 0)).X) < 3 * dpi.DpiScaleX,
+                "The fullscreen controls did not center on the selected display.");
+            Move(width / 2, height / 2);
             Move(width - 3, 3);
             Require(window.DiagnosticExitButton != null, "The fullscreen exit control did not reveal on native hover.");
             Require(window.IsActive == previewWasActive && main.IsActive == mainWasActive, "The hover control changed window focus.");

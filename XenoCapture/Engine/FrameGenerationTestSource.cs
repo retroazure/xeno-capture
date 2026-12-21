@@ -2,7 +2,8 @@ using System;
 using System.Threading;
 
 namespace XenoCapture.Engine;
-internal sealed class FrameGenerationTestSource(int framesPerSecond = 30, int gameFramesPerSecond = 0, int dropEvery = 0, int width = 640, int height = 360) : ICaptureBackend
+internal sealed class FrameGenerationTestSource(int framesPerSecond = 30, int gameFramesPerSecond = 0, int dropEvery = 0,
+    int width = 640, int height = 360, bool stretchPairs = false) : ICaptureBackend
 {
     readonly object gate = new(); readonly AutoResetEvent stopped = new(false);
     FrameDeadlineWaiter? timer; bool disposed; volatile bool stopping;
@@ -21,7 +22,10 @@ internal sealed class FrameGenerationTestSource(int framesPerSecond = 30, int ga
         while (!stopping && (Clock.Now < next || PauseFrames)) timer!.WaitUntil(PauseFrames ? Clock.Now+100_000 : next);
         if (stopping) return null;
         long index = Interlocked.Increment(ref frames), period = 10_000_000 / framesPerSecond;
-        long gameIndex=gameFramesPerSecond>0 ? (index-1)*gameFramesPerSecond/framesPerSecond+1 : index;
+        // Repeat one additional transport frame every eight game frames.
+        long slot = index - 1;
+        if (stretchPairs) slot -= (slot + 1) / 17;
+        long gameIndex=gameFramesPerSecond>0 ? slot*gameFramesPerSecond/framesPerSecond+1 : index;
         if (HoldMotion) { if (!holding) heldGameIndex=gameIndex; gameIndex=heldGameIndex; holding=true; } else holding=false;
         if (gameIndex!=lastGameIndex) Interlocked.Increment(ref uniqueFrames); lastGameIndex=gameIndex;
         var packet = FrameGenerationDiagnostics.Pattern((int)(gameIndex * 16 % width), width, height);

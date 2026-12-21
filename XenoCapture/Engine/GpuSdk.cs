@@ -53,13 +53,13 @@ internal static class GpuSdk
         Path.Combine(directory, "nvngx_vsr.dll"),
         "C3D88EEA5FF7A548EDEFA66414CF6E77464D0947277C904F324DD23ABF58A1ED");
 
-    static FileStream OpenVerifiedDll(string path, string expected)
+    internal static FileStream OpenVerifiedDll(string path, string expected, long maximumBytes = 64 * 1024 * 1024)
     {
         // Keep the verified file open without write/delete sharing while it is loaded.
         var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         try
         {
-            if (file.Length is < 1 or > 64 * 1024 * 1024
+            if (file.Length < 1 || file.Length > maximumBytes
                 || !string.Equals(Convert.ToHexString(SHA256.HashData(file)), expected, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException(Path.GetFileName(path) + " does not match the packaged GPU component.");
             return file;

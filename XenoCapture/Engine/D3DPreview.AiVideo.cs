@@ -5,7 +5,9 @@ namespace XenoCapture.Engine;
 
 internal sealed unsafe partial class D3DPreview
 {
-    readonly record struct AiStatusSize(int Width, int Height, int Quality);
+    readonly record struct AiStatusSize(int Width, int Height, int Quality, int SmartHeight);
+    SmartResolution smartResolution;
+    internal int SmartHeight => smartResolution.Height;
 
     AiVideoSettings aiVideoSettings = AiVideoSettings.Off;
     AiStatusSize? previousAiStatusSize;
@@ -22,9 +24,12 @@ internal sealed unsafe partial class D3DPreview
             if (settings == aiVideoSettings) return;
 
             fullscreenMotionOutput = null;
+            if (settings.SmartActive != aiVideoSettings.SmartActive) smartResolution = default;
+            if (!settings.DoubleSr) ReleaseSecondPass();
             if (settings.Enabled != aiVideoSettings.Enabled)
             {
                 ClearAiInputCache();
+                if (settings.Enabled) ResetDlss(preserveRuntime: true);
                 if (!settings.Enabled && previousUpscaler != PreviewUpscaler.RtxVideo) ResetRtxVideo();
                 else ClearRtxVideoFailure();
                 nisDisabled = false;
@@ -38,18 +43,28 @@ internal sealed unsafe partial class D3DPreview
     public bool AiVideoActive { get; private set; }
     public string AiVideoStatus { get; private set; } = "Off";
     public string? AiVideoFallbackReason { get; private set; }
-    internal int AiVideoOutputWidth => AiVideoActive ? rtxOutput?.Width ?? 0 : 0;
-    internal int AiVideoOutputHeight => AiVideoActive ? rtxOutput?.Height ?? 0 : 0;
+    GpuSurface? FinalAiOutput => secondActive ? secondOutput : rtxOutput;
+    internal int AiVideoOutputWidth => AiVideoActive ? FinalAiOutput?.Width ?? 0 : 0;
+    internal int AiVideoOutputHeight => AiVideoActive ? FinalAiOutput?.Height ?? 0 : 0;
     internal long AiDuplicateUploadsSkipped { get; private set; }
 
     Com? TryAiVideo(ImageSource source, double viewportWidth, double viewportHeight)
     {
         var settings = AiVideoSettings.Validate(AiVideo);
+        secondActive = false;
         var target = settings.Target(source.Width, source.Height, viewportWidth, viewportHeight);
-        var output = TryUpscaleRtxVideo(source, target.Width, target.Height, (uint)settings.Quality, cacheOutput: true);
+        var output = TryUpscaleRtxVideo(source, target.Width, target.Height, settings.Level,
+            cacheOutput: true, prescale: settings.NativeOnly || settings.SmartActive ? 0 : settings.Prescale,
+            renderHeight: settings.SmartActive ? SmartHeight : 0);
         RtxVideoRequested = false; // The independent AI filter reports its own status.
         if (output == null)
         {
+            if (loadingEffect != null || openingDlss != null)
+            {
+                previousAiStatusSize = null;
+                AiVideoStatus = "RTX Video · preparing";
+                return null;
+            }
             string reason = RtxVideoFallbackReason ?? "Unsupported configuration.";
             AiVideoFallbackReason = "AI Video SR unavailable. "
                 + reason.Replace("RTX Video unavailable; Normal scaling is active. ", "");
@@ -60,10 +75,23 @@ internal sealed unsafe partial class D3DPreview
 
         AiVideoActive = true;
         AiVideoFallbackReason = null;
-        var key = new AiStatusSize(target.Width, target.Height, settings.Quality);
+        if (settings.DoubleSr)
+        {
+            previousAiStatusSize = null;
+            return ApplySecondPass(settings);
+        }
+        var key = new AiStatusSize(target.Width, target.Height, (int)settings.Level, SmartHeight);
         if (previousAiStatusSize != key)
         {
-            AiVideoStatus = $"AI Video SR · {settings.QualityName} · {target.Width}×{target.Height}";
+            string model = settings.Model switch
+            {
+                VideoModel.Standard => "AI Video SR", VideoModel.HighBitrate => "High bitrate",
+                _ => settings.Model.ToString()
+            };
+            AiVideoStatus = $"{model} · {settings.QualityName} · {target.Width}×{target.Height}";
+            if (settings.SmartActive)
+                AiVideoStatus = SmartHeight > 0 ? $"Smart SR · estimated {SmartHeight}p → {target.Width}×{target.Height}"
+                    : $"Smart SR · original input → {target.Width}×{target.Height}";
             previousAiStatusSize = key;
         }
         return output;
@@ -71,7 +99,9 @@ internal sealed unsafe partial class D3DPreview
 
     public void SuspendEnhancements()
     {
+        smartResolution = default;
         // Stop using SDK resources on this owner thread before another preview starts.
+        ResetDlss();
         ResetRtxVideo();
         ClearAiInputCache();
         ResetInterpolation();
@@ -120,13 +150,20 @@ internal sealed unsafe partial class D3DPreview
     // Diagnostic readback only. Live preview keeps the full-resolution result on the GPU.
     internal byte[] ReadbackAiVideo()
     {
-        if (!AiVideoActive || rtxOutput == null)
+        if (!AiVideoActive || FinalAiOutput is not { } surface)
             throw new InvalidOperationException("The AI filter has no output.");
+        return ReadbackRtxSurface(surface);
+    }
 
-        int outputWidth = rtxOutput.Width;
-        int outputHeight = rtxOutput.Height;
+    internal byte[] ReadbackVsrInput() =>
+        ReadbackRtxSurface(rtxRgb ?? throw new InvalidOperationException("No converted input."));
+
+    byte[] ReadbackRtxSurface(GpuSurface surface)
+    {
+        int outputWidth = surface.Width;
+        int outputHeight = surface.Height;
         using var staging = Texture(outputWidth, outputHeight, 28, 3, 0, 0x20000);
-        CopyResource(staging, rtxOutput.Texture);
+        CopyResource(staging, surface.Texture);
         var map = MapResource(staging, ResourceMap.Read);
         var pixels = new byte[checked(outputWidth * outputHeight * 4)];
         try

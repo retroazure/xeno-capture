@@ -19,6 +19,40 @@ internal static class FrameGenerationDiagnostics
     public static async Task Run(string folder, bool soak = false)
     {
         Directory.CreateDirectory(folder);
+        if (Environment.GetCommandLineArgs().Contains("--pan-pixels"))
+        {
+            await Task.Run(() => CheckPanPixels(folder));
+            return;
+        }
+        if (Environment.GetCommandLineArgs().Contains("--vfg-flow"))
+        {
+            await Task.Run(() => CheckVfgFlow(folder));
+            return;
+        }
+        if (Array.IndexOf(Environment.GetCommandLineArgs(), "--vfg-only") >= 0)
+        {
+            await Task.Run(() => CheckVfg(folder));
+            return;
+        }
+        if (Array.IndexOf(Environment.GetCommandLineArgs(), "--dlssg-only") >= 0)
+        {
+            await Task.Run(() => CheckDlssGeneration(folder));
+            return;
+        }
+        if (Array.IndexOf(Environment.GetCommandLineArgs(), "--rife-only") >= 0)
+        {
+            var report = await Task.Run(() => CheckRife(folder));
+            await File.WriteAllTextAsync(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(report));
+            return;
+        }
+        if (Array.IndexOf(Environment.GetCommandLineArgs(), "--extended-motion-only") >= 0)
+        {
+            var extended = await RunExtendedMotion(folder);
+            extended["result"] = "PASS";
+            await File.WriteAllTextAsync(Path.Combine(folder, "results.json"),
+                JsonSerializer.Serialize(extended, new JsonSerializerOptions { WriteIndented = true }));
+            return;
+        }
         if (Array.IndexOf(Environment.GetCommandLineArgs(), "--gap-recovery-only") >= 0)
         {
             var recovery = await RunGapRecoveryUi();
@@ -42,6 +76,197 @@ internal static class FrameGenerationDiagnostics
         results["result"] = "PASS";
         await File.WriteAllTextAsync(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }));
     }
+    static void CheckVfgFlow(string folder)
+    {
+        using var apartment = new Apartment();
+        using var renderer = new D3DPreview(0, 1920, 1080)
+        {
+            UseVfg = true, DisableFrameBudgetForDiagnostics = true, Repair = FrameRepair.None
+        };
+        using var a = Pattern(0, 1920, 1080);
+        using var b = Pattern(24, 1920, 1080);
+        using var expected = Pattern(12, 1920, 1080);
+        b.Time = a.Time + a.Duration;
+        Require(renderer.PrepareInterpolation(a) && renderer.PrepareInterpolation(b), "VFG test pair missing.");
+        var models = new List<object>();
+        var hashes = new HashSet<string>();
+        string? baseline = null;
+        foreach (int height in new[] { 540, 720, 864, 1080, 540 })
+        {
+            File.WriteAllText(Path.Combine(folder, "stage.txt"), $"Flow {height}");
+            renderer.MediumFlowHeight = height;
+            renderer.RenderMidpoint(0, PreviewUpscaler.Standard);
+            Require(renderer.VfgGenerated > 0, renderer.VfgFailure ?? "VFG not active.");
+            var pixels = renderer.Readback();
+            string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(pixels));
+            a.Time = b.Time + a.Duration;
+            b.Time = a.Time + a.Duration;
+            Require(renderer.PrepareInterpolation(a) && renderer.PrepareInterpolation(b), "VFG repeat pair missing.");
+            renderer.RenderMidpoint(0, PreviewUpscaler.Standard);
+            Require(pixels.AsSpan().SequenceEqual(renderer.Readback()), "Flow size did not persist across pairs.");
+            baseline ??= hash;
+            Require(height != 540 || baseline == hash, "Default VFG changed after a flow switch.");
+            Require(Environment.GetEnvironmentVariable("FGX_LARGE_FLOW_RESOLUTION") == null, "VFG flow override leaked.");
+            hashes.Add(hash);
+            double error = Error(pixels, expected.Bytes, 1920, 1080);
+            Require(error < Error(a.Bytes, expected.Bytes, 1920, 1080) * .85, "VFG lost motion.");
+            models.Add(new { height, hash, error });
+            File.WriteAllText(Path.Combine(folder, "models.json"), JsonSerializer.Serialize(models));
+        }
+        Require(hashes.Count == 4, "VFG did not produce four distinct flow outputs.");
+        File.WriteAllText(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(new { result = "PASS", models }));
+    }
+
+    static void CheckVfg(string folder)
+    {
+        using var apartment = new Apartment();
+        var report = new Dictionary<string, object>();
+        using var renderer = new D3DPreview(0, 1920, 1080) { UseVfg = true, DisableFrameBudgetForDiagnostics = true };
+        using var first = Pattern(0, 1920, 1080);
+        using var last = Pattern(24, 1920, 1080);
+        first.Time = Clock.Now;
+        last.Time = first.Time + 333333;
+        Require(renderer.PrepareInterpolation(first) && renderer.PrepareInterpolation(last) && renderer.CanGenerateMidpoint,
+            "Missing VFG pair.");
+        foreach (var quality in new[] { MotionQuality.Medium, MotionQuality.HighMedium, MotionQuality.HighLow, MotionQuality.MediumLow })
+        {
+            renderer.MotionQuality = quality;
+            renderer.Repair = quality == MotionQuality.MediumLow
+                ? FrameRepair.Refine | FrameRepair.Borders | FrameRepair.Flicker : FrameRepair.Refine;
+            foreach (int factor in new[] { 2, 3, 4, 5, 6, 7, 8 })
+            {
+                string test = $"{quality}-{factor}";
+                File.WriteAllText(Path.Combine(folder, "stage.txt"), test);
+                var phases = new List<object>();
+                for (int step = 1; step < factor; step++)
+                {
+                    var timer = Stopwatch.StartNew();
+                    var frame = renderer.RenderIntermediate(step, factor, 0, PreviewUpscaler.Standard);
+                    var pixels = renderer.Readback();
+                    double ms = timer.Elapsed.TotalMilliseconds;
+                    Require(renderer.VfgGenerated > 0 && frame.Kind == PresentationKind.Interpolated,
+                        renderer.VfgFailure ?? "VFG inference inactive");
+                    using var reference = Pattern((int)Math.Round(24.0 * step / factor), 1920, 1080);
+                    double error = Error(pixels, reference.Bytes, 1920, 1080);
+                    double held = Math.Min(Error(pixels, first.Bytes, 1920, 1080), Error(pixels, last.Bytes, 1920, 1080));
+                    Require(error < held * .85, $"VFG {test} phase {step} missed the pan ({error:F2} vs {held:F2}).");
+                    phases.Add(new { step, ms, error });
+                }
+                report[test] = phases;
+            }
+        }
+        report["result"] = "PASS";
+        File.WriteAllText(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(report));
+    }
+
+    static void CheckDlssGeneration(string folder)
+    {
+        using var apartment = new Apartment();
+        var report = new Dictionary<string, object>();
+        using var renderer = new D3DPreview(0, 1920, 1080) { UseDlssGeneration = true, DisableFrameBudgetForDiagnostics = true };
+        using var a = Pattern(0, 1920, 1080);
+        using var b = Pattern(12, 1920, 1080);
+        a.Time = Clock.Now;
+        b.Time = a.Time + 333333;
+        Require(renderer.PrepareInterpolation(a) && renderer.PrepareInterpolation(b) && renderer.CanGenerateMidpoint, "Missing DLSS-G pair.");
+        foreach (bool lite in new[] { true, false })
+        foreach (int factor in new[] { 2, 3, 4, 6 })
+        {
+            string engine = lite ? "dlssg-lite" : "dlssg";
+            File.WriteAllText(Path.Combine(folder, "stage.txt"), $"{engine} {factor}×");
+            renderer.LiteGeneration = lite;
+            var times = new List<double>();
+            var errors = new List<double>();
+            byte[]? last = null;
+            for (int step = 1; step < factor; step++)
+            {
+                var elapsed = Stopwatch.StartNew();
+                var frame = renderer.RenderIntermediate(step, factor, 0, PreviewUpscaler.Standard);
+                var pixels = renderer.Readback();
+                times.Add(elapsed.Elapsed.TotalMilliseconds);
+                Require(renderer.DlssGenerated == step && frame.Kind == PresentationKind.Interpolated,
+                    renderer.DlssGenerationFailure ?? "DLSS-G evaluation failed.");
+                UpscalingDiagnostics.SavePng(Path.Combine(folder, $"{engine}-{factor}-{step}.png"), pixels, 1920, 1080);
+                using var reference = Pattern(12 * step / factor, 1920, 1080);
+                double error = Error(pixels, reference.Bytes, 1920, 1080);
+                double nearest = Math.Min(Error(pixels, a.Bytes, 1920, 1080), Error(pixels, b.Bytes, 1920, 1080));
+                Require(error < nearest * .75, $"{engine} {factor}× phase {step} missed the pan ({error:F2} vs {nearest:F2}).");
+                errors.Add(error);
+                Require(!pixels.AsSpan().SequenceEqual(a.Bytes.AsSpan(0, a.Length)) &&
+                    !pixels.AsSpan().SequenceEqual(b.Bytes.AsSpan(0, b.Length)) &&
+                    (last == null || !pixels.AsSpan().SequenceEqual(last)), "DLSS-G repeated a frame.");
+                last = pixels;
+            }
+            report[$"{engine}{factor}xReadbackMs"] = times;
+            report[$"{engine}{factor}xMeanErrors"] = errors;
+        }
+        renderer.Dlss = new(GenerationMotion: DlssMotion.Zero);
+        var reduced = renderer.RenderIntermediate(1, 4, 0, PreviewUpscaler.Standard);
+        Require(reduced.Kind == PresentationKind.Interpolated && renderer.DlssGenerated == 1,
+            renderer.DlssGenerationFailure ?? "DLSS-G 6× to 4× zero-vector transition failed.");
+        renderer.Dlss = DlssSettings.Default;
+        File.WriteAllText(Path.Combine(folder, "stage.txt"), "DLSS-G + DLSS SR at QHD");
+        renderer.Resize(2560, 1440);
+        renderer.ResetInterpolation();
+        Require(renderer.PrepareInterpolation(a), "Could not prime DLSS-G at QHD.");
+        renderer.RenderCachedFrame(0, PreviewUpscaler.Dlss);
+        var before = renderer.Readback();
+        Require(renderer.PrepareInterpolation(b) && renderer.CanGenerateMidpoint, "Missing QHD pair.");
+        var middle = renderer.RenderIntermediate(1, 2, 0, PreviewUpscaler.Dlss);
+        var generated = renderer.Readback();
+        Require(renderer.DlssGenerated == 1 && middle.Kind == PresentationKind.Interpolated &&
+            renderer.DlssActive && renderer.DlssStatus.Contains("2560×1440") &&
+            !before.AsSpan().SequenceEqual(generated),
+            renderer.DlssGenerationFailure ?? renderer.DlssFallbackReason ?? "Combined DLSS evaluation failed.");
+        report["combinedQhd"] = renderer.DlssStatus;
+        report["result"] = "PASS";
+        File.WriteAllText(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(report));
+    }
+    static Dictionary<string, object> CheckRife(string folder)
+    {
+        using var apartment = new Apartment();
+        var report = new Dictionary<string, object>();
+        foreach (int factor in new[] { 2, 3 })
+        {
+            using var renderer = new D3DPreview(0, 640, 360) { UseRife = true, DisableFrameBudgetForDiagnostics = true };
+            using var a = Pattern(0);
+            using var b = Pattern(12);
+            a.Time = Clock.Now;
+            b.Time = a.Time + 333333;
+            Require(renderer.PrepareInterpolation(a) && renderer.PrepareInterpolation(b) && renderer.CanGenerateMidpoint, "Missing RIFE pair.");
+            var times = new List<double>();
+            for (int i = 0; i < 10; i++)
+            {
+                int step = i % (factor - 1) + 1;
+                var timer = Stopwatch.StartNew();
+                var frame = renderer.RenderIntermediate(step, factor, 0, PreviewUpscaler.Standard);
+                var output = renderer.Readback();
+                times.Add(timer.Elapsed.TotalMilliseconds);
+                Require(renderer.RifeEvaluations == i + 1 && frame.Kind == PresentationKind.Interpolated,
+                    renderer.RifeFailure ?? "RIFE inference was bypassed.");
+                if (i >= factor - 1) continue;
+                using var reference = Pattern(12 * step / factor);
+                UpscalingDiagnostics.SavePng(Path.Combine(folder, $"rife-{factor}-{step}.png"), output, 640, 360);
+                Require(Error(output, reference.Bytes) < .75 * Error(a.Bytes, reference.Bytes), "RIFE missed the known pan.");
+            }
+            report[$"rife{factor}xReadbackMs"] = times;
+            using var full = new D3DPreview(0, 1920, 1080) { UseRife = true, DisableFrameBudgetForDiagnostics = true };
+            using var x = Pattern(0, 1920, 1080);
+            using var y = Pattern(12, 1920, 1080);
+            x.Time = Clock.Now;
+            y.Time = x.Time + 333333;
+            Require(full.PrepareInterpolation(x) && full.PrepareInterpolation(y) && full.CanGenerateMidpoint, "Missing 1080p pair.");
+            full.RenderIntermediate(1, factor, 0, PreviewUpscaler.Standard);
+            full.Readback();
+            var elapsed = Stopwatch.StartNew();
+            for (int j = 0; j < 12; j++) full.RenderIntermediate(1 + j % (factor - 1), factor, 0, PreviewUpscaler.Standard);
+            full.Readback();
+            Require(full.RifeEvaluations == 13, full.RifeFailure ?? "1080p inference failed.");
+            report[$"rife{factor}x1080pMeanMs"] = elapsed.Elapsed.TotalMilliseconds / 12;
+        }
+        report["result"] = "PASS";
+        return report;
+    }
     static void CheckHighRateCadence()
     {
         const long period = 166_667, start = 1_000_000;
@@ -62,11 +287,44 @@ internal static class FrameGenerationDiagnostics
             "The high-rate fallback did not preserve an even refresh cadence when possible.");
     }
 
+    static void CheckDisplayTiming()
+    {
+        Require(FrameGenerationPolicy.FitDisplay(166_833, 179.82) == 3 &&
+            FrameGenerationPolicy.FitDisplay(166_667, 240) == 4 &&
+            FrameGenerationPolicy.FitDisplay(333_333, 240) == 8 &&
+            FrameGenerationPolicy.FitDisplay(333_333, 240, 7) == 4 &&
+            FrameGenerationPolicy.FitDisplay(166_667, 60) == 1, "Auto did not fit the active refresh rate.");
+        Require(FrameGenerationPolicy.PromoteSmoothPair(166_667, 333_334, 500_000) &&
+            !FrameGenerationPolicy.PromoteSmoothPair(166_667, 333_334, 333_334) &&
+            !FrameGenerationPolicy.PromoteSmoothPair(166_667, 333_334, 666_668) &&
+            !FrameGenerationPolicy.PromoteSmoothPair(333_333, 333_333, 500_000), "Smooth promotion crossed a transport boundary.");
+        foreach (var mode in FrameGenerationPolicy.Choices)
+            Require(FrameGenerationPolicy.FromSelection(FrameGenerationPolicy.SelectionIndex(mode)) == mode, "A selectable mode cannot round-trip.");
+        for (int id = 4; id <= 7; id++)
+            Require(FrameGenerationPolicy.SelectionIndex((FrameGenerationMode)id) == 0, "A legacy setting enabled new interpolation.");
+
+        var grid = new GeneratedDisplayTiming();
+        const long start = 10_000_000, tick = 50_000, due = start + 6 * tick - 500;
+        for (uint i = 0; i <= 5; i++) grid.Observe(i, start + i * tick, 200);
+        long release = grid.Release(due, tick, 200, due - tick);
+        Require(release < due && release >= due - 9_000 && grid.Release(due - 15_000, tick, 200, 0) == due - 15_000 &&
+            grid.Release(due + 12 * tick, tick, 200, 0) == due + 12 * tick &&
+            grid.Release(due, tick, 200, due - tick / 2) == due, "Display release moved an unqualified or crowded phase.");
+        grid.Observe(6, start + 6 * tick - 8_000, 200);
+        Require(grid.Release(due, tick, 200, 0) == due, "Unstable display measurements advanced a phase.");
+        Require(MotionQualityPolicy.ForPhase(MotionQuality.HighMedium, 1, 2) == MotionQuality.High &&
+            MotionQualityPolicy.ForPhase(MotionQuality.HighLow, 1, 3) == MotionQuality.Low &&
+            MotionQualityPolicy.ForPhase(MotionQuality.HighLow, 2, 3) == MotionQuality.High &&
+            MotionQualityPolicy.ForPhase(MotionQuality.MediumLow, 4, 8) == MotionQuality.Medium, "Mixed motion quality missed the central phase.");
+    }
+
     internal static Dictionary<string, object> RunGpu(string folder)
     {
         Directory.CreateDirectory(folder); using var apartment = new Apartment();
         var checks = new Dictionary<string, object>();
         CheckHighRateCadence();
+        CheckDisplayTiming();
+        checks["generatedDisplayTiming"] = "pass";
         checks["adaptiveHighRateCadence"] = "pass";
         CheckPrediction(checks);
         using var first = Pattern(0); using var second = Pattern(16); using var expected = Pattern(8);
@@ -134,9 +392,9 @@ internal static class FrameGenerationDiagnostics
         }
         Require(FrameGenerationPolicy.CanGenerate(333333, 59, 1920,1080, 2), "Fractional refresh-rate rounding was not tolerated.");
         Require(FrameGenerationPolicy.CanGenerate(333333, 60, 1920,1080, 2), "30-to-60 policy rejected a supported screen.");
-        for (int multiplier = 2; multiplier <= 4; multiplier++)
+        for (int multiplier = 2; multiplier <= FrameGenerationPolicy.MaximumMultiplier; multiplier++)
         {
-            Require(FrameGenerationPolicy.Multiplier((FrameGenerationMode)(multiplier - 1)) == multiplier, "A saved mode maps to the wrong multiplier.");
+            Require(FrameGenerationPolicy.Multiplier(FrameGenerationPolicy.FromSelection(multiplier - 1)) == multiplier, "A saved mode maps to the wrong multiplier.");
             Require(FrameGenerationPolicy.CanGenerate(166667, 60 * multiplier, 1920,1080, multiplier), "60 FPS refresh policy rejected factor " + multiplier);
             Require(!FrameGenerationPolicy.CanGenerate(166667, 60, 1920,1080, multiplier), "A high-rate mode was enabled on a 60 Hz screen.");
             Require(!FrameGenerationPolicy.CanGenerate(166667, 240, 3840,2160, multiplier), "The lightweight source-resolution budget was ignored.");
@@ -148,6 +406,10 @@ internal static class FrameGenerationDiagnostics
                 Require(FrameGenerationPolicy.MissedPhases(due + 333333L * 3 / (4 * multiplier), due, 333333, multiplier) == 0,
                     "DXGI readiness within the current interval discarded a valid phase.");
                 long interval = 333333 / multiplier;
+                long expiry = FrameGenerationPolicy.PhaseExpiry(due, interval);
+                Require(FrameGenerationPolicy.MissedPhases(expiry - 1, due, 333333, multiplier) == 0
+                    && FrameGenerationPolicy.MissedPhases(expiry, due, 333333, multiplier) == 1,
+                    "The GPU slot deadline disagrees with phase recovery.");
                 Require(FrameGenerationPolicy.MissedPhases(due + interval, due, 333333, multiplier) == 1
                     && FrameGenerationPolicy.MissedPhases(due + 333333, due, 333333, multiplier) == multiplier,
                     "A missed phase or a full source interval was classified incorrectly.");
@@ -168,12 +430,12 @@ internal static class FrameGenerationDiagnostics
             a.Time = 1_000_000; b.Time = a.Time + 333333;
             Require(renderer.PrepareInterpolation(a) && renderer.PrepareInterpolation(b) && renderer.CanGenerateMidpoint, "Fractional-frame motion was rejected.");
             long bytes = renderer.FrameGenerationSurfaceBytes;
-            for (int multiplier = 3; multiplier <= 4; multiplier++)
+            for (int multiplier = 3; multiplier <= FrameGenerationPolicy.MaximumMultiplier; multiplier++)
             {
                 byte[]? previousPixels = null; var errors = new List<double>();
                 for (int step = 1; step < multiplier; step++)
                 {
-                    using var expectedStep = Pattern(12 * step / multiplier);
+                    using var expectedStep = Pattern((int)Math.Round(12.0 * step / multiplier));
                     var info = renderer.RenderIntermediate(step,multiplier,0,PreviewUpscaler.Standard); var pixels = renderer.Readback();
                     double error = Error(pixels,expectedStep.Bytes); errors.Add(error);
                     Require(info.Kind == PresentationKind.Interpolated && info.Time == a.Time + 333333L * step / multiplier && info.Duration == 333333 / multiplier, "Generated-frame metadata has the wrong fractional timing.");
@@ -186,11 +448,20 @@ internal static class FrameGenerationDiagnostics
                 checks[$"fractional{multiplier}xMeanAbsoluteErrors"] = errors;
                 Require(renderer.FrameGenerationSurfaceBytes == bytes, "A higher factor allocated additional history or output surfaces.");
             }
+            foreach (var tier in Enum.GetValues<MotionQuality>())
+            {
+                renderer.MotionQuality = tier;
+                for (int step = 1; step <= 3; step++)
+                    Require(renderer.RenderIntermediate(step, 4, 0, PreviewUpscaler.Standard).Kind == PresentationKind.Interpolated,
+                        $"Motion quality {tier} rejected a known pan.");
+            }
+            checks["motionQualityTiers"] = "pass";
+            renderer.MotionQuality = MotionQuality.Auto;
             renderer.RenderMidpoint(0,PreviewUpscaler.Standard); var oldMidpoint = renderer.Readback();
             renderer.RenderIntermediate(1,2,0,PreviewUpscaler.Standard); Require(oldMidpoint.AsSpan().SequenceEqual(renderer.Readback()), "The 2x midpoint changed.");
             using var cut = new Packet(640*360*4,false,640,360) { Time = b.Time+333333, Duration = 333333 };
             Array.Fill(cut.Bytes,(byte)255,0,cut.Length); renderer.PrepareInterpolation(cut);
-            for (int multiplier = 3; multiplier <= 4; multiplier++) for (int step = 1; step < multiplier; step++)
+            for (int multiplier = 3; multiplier <= FrameGenerationPolicy.MaximumMultiplier; multiplier++) for (int step = 1; step < multiplier; step++)
             {
                 var fallback = renderer.RenderIntermediate(step,multiplier,0,PreviewUpscaler.Standard);
                 Require(fallback.Kind == PresentationKind.Repeated && fallback.Time == b.Time && b.Bytes.AsSpan(0,b.Length).SequenceEqual(renderer.Readback()), "A scene cut generated pixels at a higher factor.");
@@ -297,6 +568,97 @@ internal static class FrameGenerationDiagnostics
             foreach (var item in await RunMultiplierUi(folder,multiplier,cycles > 0 ? 6 : 2)) checks[item.Key] = item.Value;
         return checks;
     }
+    static async Task<Dictionary<string, object>> RunExtendedMotion(string folder)
+    {
+        await MainWindow.CheckPhonePreviewDefaults();
+        bool hd = Environment.GetCommandLineArgs().Contains("--1080p-input");
+        int width = hd ? 1920 : 640, height = hd ? 1080 : 360;
+        var source = new FrameGenerationTestSource(60, 30, width: width, height: height, stretchPairs: true);
+        var main = new MainWindow(false, false, (_, _) => new CaptureStream(() => source, TimeSpan.FromSeconds(2)))
+            { ShowActivated = false };
+        var checks = new Dictionary<string, object> { ["preferences"] = "pass" };
+        main.Show();
+        try
+        {
+            main.DiagnosticPrepareInput();
+            main.DiagnosticSelectCapped30Game(true);
+            main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Smooth2x);
+            await main.DiagnosticConnectFullscreen(fastestMonitor: true);
+            var host = main.DiagnosticPreview!;
+            double hz = DisplayTiming.RefreshRate(host.Handle);
+            checks["refreshHz"] = hz;
+            checks["sourceSize"] = $"{width}×{height}";
+            bool vfgOnly = Environment.GetCommandLineArgs().Contains("--vfg-live");
+            var modes = vfgOnly ? new[] { FrameGenerationMode.Vfg2x, FrameGenerationMode.Vfg3x,
+                FrameGenerationMode.Vfg4x, FrameGenerationMode.Vfg5x, FrameGenerationMode.Vfg6x,
+                FrameGenerationMode.Vfg7x, FrameGenerationMode.Vfg8x, FrameGenerationMode.VfgAuto, FrameGenerationMode.VfgSmooth2x }
+                : new[] { FrameGenerationMode.Smooth2x, FrameGenerationMode.Rife2x, FrameGenerationMode.Rife3x,
+                FrameGenerationMode.Dlss2x, FrameGenerationMode.Dlss3x, FrameGenerationMode.Dlss4x, FrameGenerationMode.Dlss6x,
+                FrameGenerationMode.Auto, FrameGenerationMode.Adaptive5x,
+                FrameGenerationMode.Adaptive6x, FrameGenerationMode.Adaptive7x, FrameGenerationMode.Adaptive8x };
+            foreach (var mode in modes)
+            {
+                int target = mode is FrameGenerationMode.Auto or FrameGenerationMode.VfgAuto ? FrameGenerationPolicy.FitDisplay(333_332, hz)
+                    : FrameGenerationPolicy.Multiplier(mode);
+                if (!FrameGenerationPolicy.CanGenerate(333_332, hz, width, height, target)) continue;
+                main.DiagnosticSelectFrameGeneration(mode);
+                var elapsed = Stopwatch.StartNew();
+                while (!host.FrameGenerationActive || host.EffectiveFrameGenerationMultiplier != target)
+                {
+                    if (elapsed.ElapsedMilliseconds > 7000) throw new TimeoutException(host.FrameGenerationStatus);
+                    await Task.Delay(10);
+                }
+                if (mode is FrameGenerationMode.Rife2x or FrameGenerationMode.Rife3x)
+                {
+                    while (!host.FrameGenerationStatus.Contains("RIFE · DirectML", StringComparison.Ordinal))
+                    {
+                        if (elapsed.ElapsedMilliseconds > 20000) throw new TimeoutException(host.FrameGenerationStatus);
+                        await Task.Delay(20);
+                    }
+                }
+                if (vfgOnly)
+                {
+                    while (!host.FrameGenerationStatus.Contains("NVIDIA VFG", StringComparison.Ordinal))
+                    {
+                        if (elapsed.ElapsedMilliseconds > 20000) throw new TimeoutException(host.FrameGenerationStatus);
+                        await Task.Delay(20);
+                    }
+                }
+                if (FrameGenerationPolicy.UsesDlss(mode))
+                {
+                    while (!host.FrameGenerationStatus.Contains("NVIDIA DLSS-G", StringComparison.Ordinal))
+                    {
+                        if (elapsed.ElapsedMilliseconds > 30000) throw new TimeoutException(host.FrameGenerationStatus);
+                        await Task.Delay(20);
+                    }
+                }
+                await Task.Delay(250);
+                int shown = 0, generated = 0, consecutive = 0, promoted = 0;
+                void Observe(PresentedFrame f)
+                {
+                    Interlocked.Increment(ref shown);
+                    if (f.Kind != PresentationKind.Interpolated) { consecutive = 0; return; }
+                    Interlocked.Increment(ref generated);
+                    if (++consecutive == 2) Interlocked.Increment(ref promoted);
+                }
+                host.FramePresented += Observe;
+                elapsed.Restart();
+                try { await Task.Delay(2100); }
+                finally { host.FramePresented -= Observe; }
+                double fps = shown / elapsed.Elapsed.TotalSeconds;
+                checks[mode.ToString()] = new { target, actual = host.EffectiveFrameGenerationMultiplier, fps, generated, host.FrameGenerationStatus };
+                if (FrameGenerationPolicy.IsSmooth(mode)) checks["stretchedPairs"] = promoted;
+                File.WriteAllText(Path.Combine(folder, "extended.json"), JsonSerializer.Serialize(checks));
+                Require(generated > 25 && fps > 45, $"Live {mode} did not interpolate motion.");
+                if (FrameGenerationPolicy.IsSmooth(mode)) Require(promoted >= 2, "Smooth 2× missed stretched game frames.");
+            }
+            main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Off);
+            await main.DiagnosticDisconnect();
+        }
+        finally { await main.DiagnosticClose().WaitAsync(TimeSpan.FromSeconds(5)); }
+        return checks;
+    }
+
     static async Task<Dictionary<string, object>> RunGapRecoveryUi()
     {
         var source = new FrameGenerationTestSource(60, dropEvery: 8);
@@ -343,11 +705,16 @@ internal static class FrameGenerationDiagnostics
             }
 
             var baseline = await Sample();
+            foreach (var retiredMode in new[] { FrameGenerationMode.Predictive60, FrameGenerationMode.Predictive120,
+                FrameGenerationMode.Predictive180, FrameGenerationMode.RecoverGaps })
+            {
+                main.DiagnosticSelectFrameGeneration(retiredMode);
+                string saved = main.DiagnosticSettingsJson;
+                main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Adaptive2x);
+                main.DiagnosticApplySettingsJson(saved);
+                Require(host.FrameGeneration == FrameGenerationMode.Off, "A retired frame generation setting did not fall back to Off.");
+            }
             main.DiagnosticSelectFrameGeneration(FrameGenerationMode.RecoverGaps);
-            string saved = main.DiagnosticSettingsJson;
-            main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Off);
-            main.DiagnosticApplySettingsJson(saved);
-            Require(host.FrameGeneration == FrameGenerationMode.RecoverGaps, "The gap recovery setting did not restore.");
             var recovered = await Sample();
             Require(baseline.PredictedFps == 0 && recovered.PredictedFps > 2 && recovered.PredictedFps < 10,
                 "Gap recovery did not selectively fill missing frames.");
@@ -574,13 +941,91 @@ internal static class FrameGenerationDiagnostics
         return results;
     }
 
-    static double Error(byte[] image, byte[] expected)
+    static double Error(byte[] image, byte[] expected, int width = 640, int height = 360)
     {
         long sum = 0, count = 0;
-        for (int y = 80; y < 328; y++) for (int x = 40; x < 600; x++)
-        for (int channel = 0; channel < 3; channel++) { sum += Math.Abs(image[(y * 640 + x) * 4 + channel] - expected[(y * 640 + x) * 4 + channel]); count++; }
+        for (int y = 80; y < height - 32; y++) for (int x = 40; x < width - 40; x++)
+        for (int channel = 0; channel < 3; channel++) { sum += Math.Abs(image[(y * width + x) * 4 + channel] - expected[(y * width + x) * 4 + channel]); count++; }
         return sum / (double)count;
     }
+    static void CheckPanPixels(string folder)
+    {
+        using var apartment = new Apartment();
+        const int w = 1280, h = 720;
+        using var renderer = new D3DPreview(0, w, h) { DisableFrameBudgetForDiagnostics = true };
+        using var first = Pattern(0, w, h);
+        using var last = Pattern(18, w, h);
+        first.Duration = last.Duration = last.Time = 166667;
+        Require(CameraPan.Detect(first, first) == default, "Static image detected as a pan.");
+        Require(CameraPan.Detect(last, first) == new CameraPan(-18, 0), "Reverse pan mismatch.");
+        Require(renderer.PrepareInterpolation(first, cappedGame: true, checkPan: true) &&
+            renderer.PrepareInterpolation(last, cappedGame: true, checkPan: true) &&
+            renderer.VerifiedPan == new CameraPan(18, 0), "Translation not detected.");
+        var errors = new List<double>();
+        for (int step = 1; step <= 2; step++)
+        {
+            var result = renderer.RenderIntermediate(step, 3, 0, PreviewUpscaler.Standard);
+            Require(result.Kind == PresentationKind.Interpolated && result.Time == last.Time * step / 3,
+                "Missing or mistimed intermediate.");
+            using var expected = Pattern(6 * step, w, h);
+            var actual = renderer.Readback();
+            long error = 0;
+            for (int y = 90; y < h; y++)
+            for (int x = 20; x < w - 20; x++)
+            for (int c = 0; c < 3; c++)
+            {
+                int i = (y * w + x) * 4 + c;
+                error += Math.Abs(actual[i] - expected.Bytes[i]);
+            }
+            errors.Add(error / (3.0 * (w - 40) * (h - 90)));
+            Require(errors[^1] < .25, "Warp failed to follow known pan.");
+        }
+        using var a = new Packet(w * h * 3 / 2, false, w, h, PixelLayout.Nv12);
+        using var b = new Packet(a.Length, false, w, h, PixelLayout.Nv12);
+        var random = new Random(815);
+        random.NextBytes(a.Bytes.AsSpan(0, w * h));
+        random.NextBytes(b.Bytes.AsSpan(0, w * h));
+        Require(CameraPan.Detect(a, b) == default, "Scene cut detected as translation.");
+        a.Bytes.AsSpan(w * 21, w * (h - 21)).CopyTo(b.Bytes);
+        Require(CameraPan.Detect(a, b) == new CameraPan(0, -21), "Vertical pan mismatch.");
+        for (int i = 0; i < w * h; i++)
+        {
+            a.Bytes[i] = (byte)(i % 16 * 15);
+            b.Bytes[i] = (byte)((i + 8) % 16 * 15);
+        }
+        Require(CameraPan.Detect(a, b) == default, "Ambiguous repeating pattern accepted.");
+        CheckRestoredAreas(renderer, first);
+        File.WriteAllText(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(new
+            { result = "PASS", errors, vertical = true, reverse = true, protectedAreas = true }));
+    }
+
+    static void CheckRestoredAreas(D3DPreview renderer, Packet frame)
+    {
+        renderer.ResetInterpolation();
+        renderer.Draw(frame, 0);
+        var raw = renderer.Readback();
+        foreach (bool ai in new[] { false, true })
+        {
+            renderer.AiVideo = ai ? new(true, 1080, 2) : AiVideoSettings.Off;
+            renderer.RestoreAreas = FrameRepair.None;
+            renderer.Draw(frame, .75);
+            if (ai) Require(renderer.AiVideoActive, "RTX Video did not activate.");
+            var processed = renderer.Readback();
+            renderer.RestoreAreas = (FrameRepair)(5 << 13);
+            renderer.Draw(frame, .75);
+            var restored = renderer.Readback();
+            foreach (var (x, y) in new[] { (610, 361), (1100, 101), (330, 361) })
+            {
+                int offset = (y * frame.Width + x) * 4;
+                var reference = x == 330 ? processed : raw;
+                Require(restored.AsSpan(offset, 200).SequenceEqual(reference.AsSpan(offset, 200)),
+                    $"Incorrect area restoration at {x},{y}.");
+                if (ai) Require(!processed.AsSpan(offset, 200).SequenceEqual(raw.AsSpan(offset, 200)),
+                    "RTX comparison had no contrast.");
+            }
+        }
+    }
+
     internal static Packet Pattern(int shift, int width = 640, int height = 360)
     {
         var packet = new Packet(width * height * 4, false, width, height) { Duration = 333333 }; var bytes = packet.Bytes;

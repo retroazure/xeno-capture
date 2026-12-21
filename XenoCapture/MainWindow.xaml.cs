@@ -44,6 +44,17 @@ public partial class MainWindow : Window
         this.discoverHardware = discoverHardware;
         captureFactory = factory ?? ((device, mode) => new CaptureStream(device, mode, nativeVideo: true));
         InitializeComponent();
+        string[] sizes = ["Off · Original input", "720p", "900p", "1080p", "1440p"];
+        foreach (var choice in new[] { DlssPrescale, AiPrescale })
+        {
+            choice.DisplayMemberPath = "Label";
+            choice.SelectedValuePath = "Value";
+            for (int i = 0; i < sizes.Length; i++)
+                choice.Items.Add(new { Value = i, Label = sizes[i] });
+            for (int percent = 90; percent >= 50; percent--)
+                choice.Items.Add(new { Value = percent, Label = $"{percent}% of source" });
+            choice.SelectedIndex = 0;
+        }
         VersionLabel.Text = "v" + typeof(MainWindow).Assembly.GetName().Version?.ToString(3);
         ApplyTheme(false);
         if (discoverHardware) LoadSettings();
@@ -96,15 +107,18 @@ public partial class MainWindow : Window
         "Normal when unavailable. Keep the gpu folder beside the executable. The separate AI Video Super " +
         "Resolution switch defaults to Off and adds explicit Auto, 720p, 1080p, 1440p and 4K processing targets " +
         "with Performance, Balanced, High and Ultra SDK quality. While enabled, it takes priority over the " +
-        "selected preview upscaler; turning it off restores that selection. It is preview-only and does not change " +
-        "recordings. Higher-resolution inputs keep their size; aspect ratio is preserved. This is video upscaling " +
-        "rather than game-engine DLSS. Optional 2×, 3× and 4× frame generation uses NVIDIA hardware optical flow " +
+        "selected preview upscaler. For experimental DLSS Super Resolution, turn off AI Video and choose DLSS " +
+        "under Preview upscaling. DLAA defaults to Native. Choose DLAA processing resolution to resize " +
+        "before anti-aliasing. Xeno estimates movement from video.\n\n" +
+        "DLSS Frame Generation and NVIDIA VFG require a supported GPU. RIFE uses DirectML. Allow a few " +
+        "seconds to start. Adaptive 2× through 8× frame generation uses NVIDIA hardware optical flow " +
         "when available and software motion checks otherwise. Repeated images in a 60 FPS capture stream are " +
-        "detected automatically, so 30 FPS games target 60, 90 or 120 FPS. The Force 30 FPS game cadence override " +
+        "detected automatically. Auto matches your display. Smooth 2× reserves an extra capture interval for " +
+        "uneven 30 FPS games on a 60 FPS feed. The Force 30 FPS game cadence override " +
         "is available when automatic detection is unreliable. The display must support the selected target rate. " +
         "Generation adds one content frame of buffering and can create interpolation artifacts. Input is limited " +
         "to 1080p. The FPS display reports presented, actually generated, and input frames separately; static or " +
-        "uncertain frames use fallback. Recording remains at the captured source rate. MP4 output uses its " +
+        "uncertain frames use fallback. MP4 output uses " +
         "the capture source frame rate, separate resolution settings and bicubic resizing. Upscaling to 1080p " +
         "or larger uses the GPU when available, with a CPU fallback.\n\n" +
         "Recordings use Windows H.264 / AAC encoders. Hardware encoding is requested when available; GPU use is " +

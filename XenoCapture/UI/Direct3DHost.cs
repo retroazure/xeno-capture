@@ -30,6 +30,12 @@ internal sealed partial class Direct3DHost : HwndHost
     int generationMode; string frameGenerationStatus = "Off"; bool frameGenerationActive;
     long generatedPresentations, repeatedPresentations;
     int effectiveFrameGenerationMultiplier;
+    int motionQuality;
+    internal MotionQuality MotionQuality
+    {
+        get => (MotionQuality)Volatile.Read(ref motionQuality);
+        set => Volatile.Write(ref motionQuality, (int)value);
+    }
     internal int EffectiveFrameGenerationMultiplier => Volatile.Read(ref effectiveFrameGenerationMultiplier);
     public FrameGenerationMode FrameGeneration
     {
@@ -68,6 +74,26 @@ internal sealed partial class Direct3DHost : HwndHost
     internal long VsrFeatureCreations => Volatile.Read(ref vsrFeatureCreations);
     public bool AiVideoActive=>Volatile.Read(ref aiVideoActive);
     public string AiVideoStatus=>Volatile.Read(ref aiVideoStatus);
+    bool dlssActive;
+    internal volatile bool LiteGeneration;
+    internal volatile float EffectStrength = 1;
+    internal volatile bool DiagnosticSerialPhases;
+    internal Action<int, string, double, double, double>? DiagnosticRepeat;
+    internal long VerifiedPanPairs;
+    internal volatile FrameRepair Repair = FrameRepair.Refine;
+    internal volatile bool RestoreHud;
+    internal volatile int MediumFlowHeight = 540;
+    DlssSettings dlss = DlssSettings.Default;
+    internal DlssSettings Dlss
+    {
+        get => Volatile.Read(ref dlss);
+        set => Volatile.Write(ref dlss, value);
+    }
+    string dlssStatus = "Off";
+    string? dlssFallbackReason;
+    public bool DlssActive => Volatile.Read(ref dlssActive);
+    public string DlssStatus => Volatile.Read(ref dlssStatus);
+    public string? DlssFallbackReason => Volatile.Read(ref dlssFallbackReason);
     public string? AiVideoFallbackReason=>Volatile.Read(ref aiVideoFallbackReason);
     int upscaler; bool enhancedUpscalingActive, rtxVideoRequested; string? upscalingFallbackReason;
     public PreviewUpscaler Upscaler { get => (PreviewUpscaler)Volatile.Read(ref upscaler); set => Volatile.Write(ref upscaler, (int)value); }

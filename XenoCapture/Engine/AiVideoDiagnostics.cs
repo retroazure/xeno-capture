@@ -396,7 +396,8 @@ internal static class AiVideoDiagnostics
             Stage("AI with frame generation");main.DiagnosticSelectAiVideo(true,720,2);main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Adaptive2x);
             await Wait(()=>main.DiagnosticPreview?.AiVideoActive==true&&main.DiagnosticPreview.FrameGenerationActive);
             var host=main.DiagnosticPreview!;await Task.Delay(300);long before=host.GeneratedPresentations;await Task.Delay(1200);
-            Require(host.GeneratedPresentations-before>15,"AI preview plus generation only repeated frames.");
+            Require(host.GeneratedPresentations-before>15,
+                $"AI preview generated {host.GeneratedPresentations-before} frames in 1.2 s. {host.FrameGenerationStatus}, {host.AiVideoStatus}, {host.LastSubmissionMs:F2} ms submission.");
             long warmFeatureCount = host.VsrFeatureCreations;
             var enteringMs = new List<double>();
             var leavingMs = new List<double>();

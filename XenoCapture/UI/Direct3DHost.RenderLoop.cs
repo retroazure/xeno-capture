@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Threading;
 using XenoCapture.Engine;
 
@@ -134,17 +135,17 @@ internal sealed partial class Direct3DHost
                 }
                 if (!EnsureRenderer(requested, capture)) continue;
 
+                Renderer.LoadVideoEffectsInBackground = true;
                 Renderer.AiVideo = host.AiVideo;
                 PublishAiStatus();
                 UpdateFrameGenerationMode(requested);
 
                 bool paceSource = (requested == FrameGenerationMode.Off || prediction.RecoveringGaps) && host.SmoothSourcePacing;
                 bool steadySource = host.isFullscreen && paceSource && host.SteadyFullscreenPacing && !entryAnimating;
-                if (!steadySource) steadyCadence = default;
                 if ((multiplier > 1 || prediction.Requested || paceSource) && (capture.HasFrame || Renderer.HasInterpolationFrame))
                     UpdateRefreshRate();
 
-                bool generating = SelectInterpolation(capture);
+                bool generating = SelectInterpolation(requested, capture);
                 int activeMultiplier = generating ? multiplier : 0;
                 if (host.EffectiveFrameGenerationMultiplier != activeMultiplier)
                     Volatile.Write(ref host.effectiveFrameGenerationMultiplier, activeMultiplier);
@@ -205,6 +206,11 @@ internal sealed partial class Direct3DHost
             previousForce30Fps = force30Fps;
             cadenceDue = 0;
             interpolationStep = 0;
+            cadenceScheduledPeriod = 0;
+            generatedTiming = default;
+            highRateCadence = default;
+            limitedMultiplier = 0;
+            extraSmoothPhase = false;
             Volatile.Write(ref host.frameGenerationActive, false);
             predictionDue = 0;
             predictionShown = false;
@@ -216,11 +222,13 @@ internal sealed partial class Direct3DHost
         {
             if (requested == previousMode && force30Fps == previousForce30Fps) return;
 
-            if (Renderer.HasInterpolationFrame || requested != previousMode)
+            // VFG changes the multiplier on the next pair. Retain the registered
+            // CUDA textures and models when only the phase count changes.
+            bool keepVfg = FrameGenerationPolicy.UsesVfg(requested) && FrameGenerationPolicy.UsesVfg(previousMode)
+                && force30Fps == previousForce30Fps && Renderer.VfgFailure == null;
+            if (!keepVfg && (Renderer.HasInterpolationFrame || requested != previousMode))
                 Renderer.ResetInterpolation();
             ResetFrameSchedule(requested);
-            highRateCadence = default;
-            limitedMultiplier = 0;
         }
 
         void UpdateRefreshRate()
@@ -230,6 +238,7 @@ internal sealed partial class Direct3DHost
             double currentRefresh = host.DiagnosticRefreshRate > 0 ? host.DiagnosticRefreshRate : DisplayTiming.RefreshRate(window);
             if (refreshHz != currentRefresh)
             {
+                generatedTiming = default;
                 sourcePacing = default;
                 steadyCadence = default;
             }
@@ -347,6 +356,10 @@ internal sealed partial class Direct3DHost
 
         void PrepareDraw(bool updateAi = true)
         {
+            Renderer.EffectStrength = host.EffectStrength;
+            Renderer.RestoreAreas = host.RestoreHud ? host.Repair & FrameRepair.FixedAreas : FrameRepair.None;
+            Renderer.DisablePhaseQueueForDiagnostics = host.DiagnosticSerialPhases;
+            Renderer.Dlss = host.Dlss;
             if (updateAi) Renderer.AiVideo = host.AiVideo;
             Renderer.Resize(Volatile.Read(ref host.pixelWidth), Volatile.Read(ref host.pixelHeight));
             Renderer.EdgeSmoothing = host.EdgeSmoothing;
@@ -368,8 +381,13 @@ internal sealed partial class Direct3DHost
             PublishAiStatus();
             if (!accepted) return false;
             lastPresentedAt = Clock.Now;
-            if (!entryAnimating && multiplier == 4 && HighRateCadence.Eligible(contentFramePeriod) && host.FrameGenerationActive)
-                highRateCadence.Observe(lastPresentedAt, contentFramePeriod);
+            // Startup and the Auto-size handoff are not sustained throughput.
+            // Observe the active scaler before choosing a lower multiplier.
+            if (Renderer.DlssPreparing) highRateCadence = default;
+            else if (!entryAnimating && host.FrameGenerationActive && MonitorRate(multiplier, contentFramePeriod)
+                && (!Renderer.UseVfg || Renderer.VfgGenerated > 0 || Renderer.VfgFailure != null)
+                && (!Renderer.UseDlssGeneration || Renderer.DlssGenerated > 0 || Renderer.DlssGenerationFailure != null))
+                highRateCadence.Observe(lastPresentedAt, contentFramePeriod, multiplier);
             if (frame.Kind != PresentationKind.Repeated) lastMotionFrame = frame;
             if (entryAnimating)
             {
@@ -382,12 +400,21 @@ internal sealed partial class Direct3DHost
             if (frame.Kind == PresentationKind.Repeated) Interlocked.Increment(ref host.repeatedPresentations);
             host.FramePresented?.Invoke(frame);
             var displayObserver = host.DiagnosticDisplayFrame;
-            if (displayObserver != null && Renderer.TryGetDisplayFrame(out var timing))
-                displayObserver(timing.PresentCount, timing.PresentRefreshCount);
+            bool trackGrid = host.FrameGenerationActive && !entryAnimating && host.SmoothSourcePacing && refreshHz > 1;
+            if ((trackGrid || displayObserver != null) && Renderer.TryGetDisplayFrame(out var timing))
+            {
+                if (trackGrid)
+                    generatedTiming.Observe(timing.SyncRefreshCount,
+                        (long)(timing.SyncQpcTime * (10_000_000.0 / Stopwatch.Frequency)), refreshHz);
+                displayObserver?.Invoke(timing.PresentCount, timing.PresentRefreshCount);
+            }
             return true;
         }
         void PublishAiStatus()
         {
+            Volatile.Write(ref host.dlssActive, Renderer.DlssActive);
+            Volatile.Write(ref host.dlssStatus, Renderer.DlssStatus);
+            Volatile.Write(ref host.dlssFallbackReason, Renderer.DlssFallbackReason);
             Volatile.Write(ref host.vsrFeatureCreations, Renderer.VsrFeatureCreations);
             Volatile.Write(ref host.aiVideoActive, Renderer.AiVideoActive);
             Volatile.Write(ref host.aiVideoStatus, Renderer.AiVideoStatus);
@@ -395,6 +422,9 @@ internal sealed partial class Direct3DHost
         }
         void PublishIdleAiStatus()
         {
+            Volatile.Write(ref host.dlssActive, false);
+            Volatile.Write(ref host.dlssStatus, "Off");
+            Volatile.Write(ref host.dlssFallbackReason, null);
             Volatile.Write(ref host.aiVideoActive, false);
             Volatile.Write(ref host.aiVideoFallbackReason, null);
             Volatile.Write(ref host.aiVideoStatus, host.AiVideo.Enabled ? "AI Video SR · waiting for video" : "Off");

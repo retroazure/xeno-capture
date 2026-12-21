@@ -5,7 +5,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 
 namespace XenoCapture.Engine;
-internal enum PreviewUpscaler { Standard, Enhanced, RtxVideo, Performance }
+internal enum PreviewUpscaler { Standard, Enhanced, RtxVideo, Performance, Dlss, Dlaa }
 
 internal sealed unsafe partial class D3DPreview
 {
@@ -112,8 +112,8 @@ internal sealed unsafe partial class D3DPreview
     }
     void ClearComputeBindings()
     {
-        nint* empty = stackalloc nint[4]; empty[0] = empty[1] = empty[2] = empty[3] = 0;
-        ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)context.Slot(67))(context.P, 0, 4, empty);
+        nint* empty = stackalloc nint[5] { 0, 0, 0, 0, 0 };
+        ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)context.Slot(67))(context.P, 0, 5, empty);
         ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, uint*, void>)context.Slot(68))(context.P, 0, 3, empty, null);
         ((delegate* unmanaged[Stdcall]<nint, nint, nint, uint, void>)context.Slot(69))(context.P, 0, 0, 0);
     }

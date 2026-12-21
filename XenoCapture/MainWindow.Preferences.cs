@@ -67,26 +67,52 @@ public partial class MainWindow
         OutputResolution.SelectedIndex = Math.Clamp(settings.Resolution, 0, 3);
         Bitrate.SelectedIndex = Math.Clamp(settings.Bitrate, 0, 3);
         Sharpness.Value = Math.Clamp(settings.Sharpness, 0, 1);
-        PreviewUpscaling.SelectedIndex = settings.Upscaling is >= 0 and <= (int)PreviewUpscaler.Performance ? settings.Upscaling : 0;
-        PreviewFrameGeneration.SelectedIndex = settings.Interpolation is >= 0 and <= (int)FrameGenerationMode.RecoverGaps ? settings.Interpolation : 0;
+        EffectStrength.Value = Math.Clamp(settings.EffectStrength, 0, 1);
+        var dlss = DlssSettings.Validate(settings.DlssModel, settings.DlssTarget, settings.DlssQuality,
+            settings.DlssScalingMotion, settings.DlssGenerationMotion, settings.DlaaTarget, settings.DlssPrescale);
+        DlssPrescale.SelectedValue = dlss.Prescale;
+        DlssScalingMotion.SelectedIndex = (int)dlss.ScalingMotion;
+        DlssGenerationMotion.SelectedIndex = (int)dlss.GenerationMotion;
+        DlssModel.SelectedIndex = dlss.Model;
+        DlssTarget.SelectedIndex = dlss.Target;
+        DlaaTarget.SelectedIndex = dlss.DlaaTarget;
+        DlssQuality.SelectedIndex = dlss.Quality;
+        DlssLite.IsChecked = settings.DlssLite;
+        RefineEdges.IsChecked = settings.RefineEdges;
+        RepairBorders.IsChecked = settings.RepairBorders;
+        ReduceFlicker.IsChecked = settings.ReduceFlicker;
+        HudArea.SelectedIndex = settings.HudArea is >= 0 and <= 6 ? settings.HudArea : 0;
+        int regions = settings.HudRegions is >= 0 and <= 31 ? settings.HudRegions : 0;
+        HudCenter.IsChecked = (regions & 1) != 0;
+        HudUpperLeft.IsChecked = (regions & 2) != 0;
+        HudUpperRight.IsChecked = (regions & 4) != 0;
+        HudLowerLeft.IsChecked = (regions & 8) != 0;
+        HudLowerRight.IsChecked = (regions & 16) != 0;
+        RestoreHud.IsChecked = settings.RestoreHud;
+        HoldSubtitles.IsChecked = settings.HoldSubtitles;
+        AutoHud.IsChecked = settings.AutoHud;
+        SmartSr.IsChecked = settings.SmartSr;
+        PreviewUpscaling.SelectedIndex = settings.Upscaling is >= 0 and <= (int)PreviewUpscaler.Dlaa ? settings.Upscaling : 0;
+        PreviewFrameGeneration.SelectedIndex = FrameGenerationPolicy.SelectionIndex((FrameGenerationMode)settings.Interpolation);
+        MotionQualityChoice.SelectedIndex = settings.MotionQuality is >= 0 and <= (int)MotionQuality.MediumLow ? settings.MotionQuality : 0;
+        VfgFlowChoice.SelectedIndex = settings.MediumFlowHeight switch { 720 => 1, 864 => 2, 1080 => 3, _ => 0 };
         Capped30GameToggle.IsChecked = settings.Capped30Game;
         SourcePacingToggle.IsChecked = settings.SmoothSourcePacing;
         SteadyFullscreenPacingToggle.IsChecked = settings.SteadyFullscreenPacing;
-        AiVideoResolution.SelectedIndex = settings.AiResolution switch
-        {
-            720 => 1,
-            1080 => 2,
-            1440 => 3,
-            2160 => 4,
-            _ => 0
-        };
+        AiVideoResolution.SelectedIndex = Math.Max(0, Array.IndexOf(AiVideoSettings.Heights, settings.AiResolution));
+        AiPrescale.SelectedValue = AiVideoSettings.ValidPrescale(settings.AiPrescale);
+        SecondResolution.SelectedIndex = Math.Max(0, Array.IndexOf(AiVideoSettings.Heights, settings.SecondHeight) - 2);
+        SecondModel.SelectedIndex = settings.SecondModel is >= 0 and <= 5 ? settings.SecondModel : 1;
         AiVideoQuality.SelectedIndex = settings.AiQuality is >= 1 and <= 4 ? settings.AiQuality - 1 : 2;
+        StreamingQuality.SelectedIndex = settings.AiQuality == 4 ? 1 : 0;
+        AiModel.SelectedIndex = settings.AiModel is >= 0 and <= (int)VideoModel.Denoise ? settings.AiModel : 0;
         AiVideoToggle.IsChecked = settings.AiEnabled;
         UpdateFolderLabel();
     }
     Preferences CurrentPreferences()
     {
         var aiVideo = SelectedAiVideo;
+        var dlss = SelectedDlss;
         return new Preferences(
             Folder: folder,
             Video: (VideoDevices.SelectedItem as CaptureDevice)?.Id,
@@ -94,12 +120,27 @@ public partial class MainWindow
             Resolution: OutputResolution.SelectedIndex,
             Bitrate: Bitrate.SelectedIndex,
             Sharpness: Sharpness.Value,
+            EffectStrength: EffectStrength.Value,
             Upscaling: (int)(previewBeforePhone?.Upscaler ?? SelectedUpscaler),
             Interpolation: (int)SelectedFrameGeneration,
+            MotionQuality: (int)SelectedMotionQuality,
+            MediumFlowHeight: SelectedMediumFlow,
+            DlssModel: dlss.Model, DlssTarget: dlss.Target, DlssQuality: dlss.Quality,
+            DlaaTarget: dlss.DlaaTarget, DlssPrescale: dlss.Prescale,
+            DlssLite: DlssLite.IsChecked == true,
+            RefineEdges: RefineEdges.IsChecked == true, RepairBorders: RepairBorders.IsChecked == true,
+            ReduceFlicker: ReduceFlicker.IsChecked == true,
+            HudArea: HudArea.SelectedIndex, HoldSubtitles: HoldSubtitles.IsChecked == true,
+            HudRegions: SelectedHudRegions, RestoreHud: RestoreHud.IsChecked == true,
+            SecondHeight: aiVideo.SecondHeight, SecondModel: SecondModel.SelectedIndex,
+            DlssScalingMotion: (int)dlss.ScalingMotion, DlssGenerationMotion: (int)dlss.GenerationMotion,
             Capped30Game: SelectedCapped30Game,
             AiEnabled: previewBeforePhone?.AiEnabled ?? aiVideo.Enabled,
             AiResolution: aiVideo.OutputHeight,
             AiQuality: aiVideo.Quality,
+            AiModel: (int)aiVideo.Model,
+            AiPrescale: aiVideo.Prescale,
+            AutoHud: AutoHud.IsChecked == true, SmartSr: aiVideo.Smart,
             LightTheme: lightTheme,
             InterfaceSounds: SoundsToggle.IsChecked == true,
             InterfaceMotion: MotionToggle.IsChecked == true,
@@ -136,5 +177,15 @@ public partial class MainWindow
         }
     }
     void UpdateFolderLabel() { FolderLabel.Text = folder; FolderLabel.ToolTip = folder; }
-    sealed record Preferences(string Folder, string? Video, string? Audio, int Resolution, int Bitrate, double Sharpness, int Upscaling = 0, int Interpolation = 0, bool Capped30Game = false, bool AiEnabled=false,int AiResolution=0,int AiQuality=3,bool LightTheme=false,bool InterfaceSounds=true,bool InterfaceMotion=true, string? FullscreenDisplayDevice = null, bool FullscreenEdgeSmoothing = true, bool SmoothSourcePacing = true, bool SteadyFullscreenPacing = false);
+    sealed record Preferences(string Folder, string? Video, string? Audio, int Resolution, int Bitrate, double Sharpness,
+        int Upscaling = 0, int Interpolation = 0, bool Capped30Game = false, bool AiEnabled = false, int AiResolution = 0,
+        int AiQuality = 3, bool LightTheme = false, bool InterfaceSounds = true, bool InterfaceMotion = true,
+        string? FullscreenDisplayDevice = null, bool FullscreenEdgeSmoothing = true, bool SmoothSourcePacing = true,
+        bool SteadyFullscreenPacing = false, int MotionQuality = 0, int DlssModel = 0, int DlssTarget = 0,
+        int DlssQuality = 0, bool DlssLite = false, int DlssScalingMotion = 1, int DlssGenerationMotion = 0,
+        int DlaaTarget = 0, int DlssPrescale = 0, bool RefineEdges = true,
+        bool RepairBorders = false, bool ReduceFlicker = false, int AiModel = 0, double EffectStrength = 1, int AiPrescale = 0,
+        int SecondHeight = 0, int SecondModel = 1, int HudArea = 0, bool HoldSubtitles = false,
+        int MediumFlowHeight = 540, bool AutoHud = false, bool SmartSr = false,
+        int HudRegions = 0, bool RestoreHud = false);
 }

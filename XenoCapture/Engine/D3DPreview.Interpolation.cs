@@ -20,10 +20,15 @@ internal sealed unsafe partial class D3DPreview
     static readonly Lazy<byte[]> CompareCode = new(() => ShaderBytecode("Frame.Compare"));
     static readonly Lazy<byte[]> MotionCode = new(() => ShaderBytecode("Frame.Motion"));
     static readonly Lazy<byte[]> SynthesizeCode = new(() => ShaderBytecode("Frame.Synthesize"));
+    static readonly Lazy<byte[]> PanCode = new(() => ShaderBytecode("Frame.Pan"));
+    Com? framePan;
+    internal CameraPan VerifiedPan { get; private set; }
+    (long Revision, uint Flags)? firstPan;
     static readonly Lazy<byte[]> SlowSynthesizeCode = new(() => ShaderBytecode("Frame.SynthesizeSlow"));
     Com? frameDownsample, frameCompare, frameMotion, frameSynthesize, frameSlowSynthesize, frameConstants, frameStats, frameStatsView, frameStatsReadback;
     readonly GpuSurface?[] frameRgb = new GpuSurface?[2], frameLow = new GpuSurface?[2];
     GpuSurface? frameForward, frameBackward, frameGenerated;
+    Com? neuralDetail;
     readonly long[] frameRgbRevision=new long[2];
     int frameCurrent = -1, framePrevious = -1, frameWidth, frameHeight, analysisWidth, analysisHeight, flowWidth, flowHeight;
     int frameAnalysisSamples, frameBudgetOverruns;
@@ -36,6 +41,7 @@ internal sealed unsafe partial class D3DPreview
     internal long InterpolationPairRevision => frameCurrent < 0 ? 0 : frameRgbRevision[frameCurrent];
     public bool FrameWasDuplicate { get; private set; }
     public bool CanGenerateMidpoint { get; private set; }
+    internal MotionQuality MotionQuality { get; set; }
     public string? FrameGenerationFailure { get; private set; }
     public string FrameGenerationDetail { get; private set; } = "Warming up";
     public double FrameAnalysisMs { get; private set; }
@@ -49,7 +55,10 @@ internal sealed unsafe partial class D3DPreview
     internal bool ForceFrameGenerationUnavailable { get; set; }
     public PresentedFrame CachedFrame => new(frameCurrentTime, frameCurrentDuration);
     public PresentedFrame PreviousFrame => new(framePreviousTime, framePreviousDuration);
-    internal long FrameGenerationSurfaceBytes => HasInterpolationFrame ? (long)frameWidth * frameHeight * 12 + (long)analysisWidth * analysisHeight * 8 + (long)flowWidth * flowHeight * (HardwareOpticalFlowActive ? 42 : 32) : 0;
+    internal long FrameGenerationSurfaceBytes => HasInterpolationFrame
+        ? (long)frameWidth * frameHeight * (12 + (preparedPhases?[0] == null ? 0 : 4) + (preparedPhases?[1] == null ? 0 : 4))
+            + (long)analysisWidth * analysisHeight * 8 + (long)flowWidth * flowHeight * (HardwareOpticalFlowActive ? 42 : 32)
+        : 0;
     void EnsureInterpolation(int w, int h, bool predictive = false)
     {
         if (ForceFrameGenerationUnavailable) throw new InterpolationUnavailableException("Frame generation is unavailable on this device.");
@@ -85,21 +94,22 @@ internal sealed unsafe partial class D3DPreview
         var readDesc = new BufferDesc { Size = 32, Usage = 3, Cpu = 0x20000 };
         Native.Hr(((delegate* unmanaged[Stdcall]<nint, BufferDesc*, nint, nint*, int>)device.Slot(3))(device.P, &readDesc, 0, &p)); frameStatsReadback = new(p);
     }
-    void FrameCompute(Com shader, Com? a, Com? b, Com? forward, Com? backward, Com? output0, Com? output1, Com? stats, int groupsX, int groupsY, float alpha = .5f, uint flags = 0)
+    void FrameCompute(Com shader, Com? a, Com? b, Com? forward, Com? backward, Com? output0, Com? output1, Com? stats, int groupsX, int groupsY, float alpha = .5f, uint flags = 0, Com? neural = null)
     {
         ClearPixelInputs(); UnbindRenderTarget();
-        var parameters = new FlowParameters(frameWidth, frameHeight, analysisWidth, analysisHeight, flowWidth, flowHeight, alpha, flags);
+        var parameters = new FlowParameters(frameWidth, frameHeight, analysisWidth, analysisHeight,
+            shader == framePan ? VerifiedPan.X : flowWidth, shader == framePan ? VerifiedPan.Y : flowHeight, alpha, flags);
         var mapped = MapResource(frameConstants!, ResourceMap.WriteDiscard);
         try { *(FlowParameters*)mapped.Data = parameters; }
         finally { UnmapResource(frameConstants!); }
         nint cb = frameConstants!.P, linear = sampler!.P;
-        nint* sources = stackalloc nint[4]; sources[0] = a?.P ?? 0; sources[1] = b?.P ?? 0; sources[2] = forward?.P ?? 0; sources[3] = backward?.P ?? 0;
+        nint* sources = stackalloc nint[5] { a?.P ?? 0, b?.P ?? 0, forward?.P ?? 0, backward?.P ?? 0, neural?.P ?? 0 };
         nint* targets = stackalloc nint[3]; targets[0] = output0?.P ?? 0; targets[1] = output1?.P ?? 0; targets[2] = stats?.P ?? 0;
         try
         {
             ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)context.Slot(71))(context.P, 0, 1, &cb);
             ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)context.Slot(70))(context.P, 0, 1, &linear);
-            ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)context.Slot(67))(context.P, 0, 4, sources);
+            ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)context.Slot(67))(context.P, 0, 5, sources);
             ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, uint*, void>)context.Slot(68))(context.P, 0, 3, targets, null);
             ((delegate* unmanaged[Stdcall]<nint, nint, nint, uint, void>)context.Slot(69))(context.P, shader.P, 0, 0);
             ((delegate* unmanaged[Stdcall]<nint, uint, uint, uint, void>)context.Slot(41))(context.P, (uint)groupsX, (uint)groupsY, 1);
@@ -117,14 +127,15 @@ internal sealed unsafe partial class D3DPreview
     {
         CopyResource(frameStatsReadback!, frameStats!);
     }
-    bool TryMapFrameStatistics(uint flags, out FrameStatistics statistics)
+    bool TryMapFrameStatistics(uint flags, out FrameStatistics statistics, Com? staging = null)
     {
+        staging ??= frameStatsReadback!;
         Mapped read;
-        int result = MapResource(frameStatsReadback!, ResourceMap.Read, flags, &read);
+        int result = MapResource(staging, ResourceMap.Read, flags, &read);
         if (flags != 0 && result == unchecked((int)0x887A000A)) { statistics = default; return false; }
         Native.Hr(result);
         try { var data=(uint*)read.Data; statistics = new(data[0],data[1],data[2],data[3],data[4],data[5],data[6]); return true; }
-        finally { UnmapResource(frameStatsReadback!); }
+        finally { UnmapResource(staging); }
     }
     FrameStatistics ReadFrameStatistics()
     {
@@ -134,6 +145,7 @@ internal sealed unsafe partial class D3DPreview
     }
     bool SkipRepeatedCapture(long start)
     {
+        VerifiedPan = default;
         FrameWasDuplicate = true;
         framePrevious = -1;
         CanGenerateMidpoint = false;
@@ -141,7 +153,7 @@ internal sealed unsafe partial class D3DPreview
         FrameAnalysisMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         return true;
     }
-    public bool PrepareInterpolation(Packet frame, long contentDuration = 0, bool cappedGame = false)
+    public bool PrepareInterpolation(Packet frame, long contentDuration = 0, bool cappedGame = false, bool checkPan = false)
     {
         FrameWasDuplicate=false;
         if (frameDisabled) return false;
@@ -149,6 +161,7 @@ internal sealed unsafe partial class D3DPreview
         try
         {
             EnsureInterpolation(frame.Width,frame.Height);
+            firstPan = null;
             int previous=frameCurrent, candidate=frameCurrent==0 ? 1 : 0;
             if (cappedGame && previous >= 0 && frame.IsExactVideoRepeatOf(frameLastDistinct))
             {
@@ -169,17 +182,19 @@ internal sealed unsafe partial class D3DPreview
                 FrameCompute(frameCompare!, frameLow[previous]!.View, frameLow[candidate]!.View,
                     null, null, null, null, frameStatsView, (analysisWidth+15)/16, (analysisHeight+7)/8);
             }
+            var pan = checkPan && batched ? CameraPan.Detect(frameLastDistinct, frame) : default;
             if (compared)
             {
                 // Exact duplicates already bypassed the GPU. Queue hardware
                 // analysis alongside comparison and map their shared counters once.
-                int flowResult = batched ? AnalyzeHardwareFlow(previous, candidate) : 0;
+                int flowResult = batched && pan == default ? AnalyzeHardwareFlow(previous, candidate) : 0;
                 stats = ReadFrameStatistics();
                 if ((stats.Changed == 0 && stats.Mean < .00075)
                     || (stats.Changed < stats.Samples * .0001 && stats.Mean < .00015))
                     return SkipRepeatedCapture(start);
                 CheckOpticalFlowResult(flowResult);
             }
+            VerifiedPan = pan;
             var retained = cappedGame ? frame.Retain() : null;
             frameLastDistinct?.Dispose();
             frameLastDistinct = retained;
@@ -197,13 +212,25 @@ internal sealed unsafe partial class D3DPreview
                 stats = ReadFrameStatistics();
             }
             FrameAnalysisMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-            FrameMotionConfidence=stats.Active==0 ? 0 : stats.Trusted/(double)stats.Active;
+            FrameMotionConfidence = pan != default ? 1 : stats.Active == 0 ? 0 : stats.Trusted / (double)stats.Active;
             bool stationary=stats.Changed==0 || (!HardwareOpticalFlowActive && stats.Mean<(cappedGame ? .00005 : .001));
             bool sceneCut=(stats.Mean>.35 && stats.Large>stats.Samples*.8) || (stats.Mean>.12 && FrameMotionConfidence<.15);
-            CanGenerateMidpoint=!stationary && !sceneCut && stats.Active>0 && FrameMotionConfidence>=(HardwareOpticalFlowActive ? .2 : cappedGame ? .35 : .75);
-            FrameGenerationDetail=stationary ? "Static frame" : sceneCut ? "Scene-cut fallback" : CanGenerateMidpoint ? HardwareOpticalFlowActive ? "NVIDIA optical flow" : "Software motion checked" : "Complex-motion fallback";
+            CanGenerateMidpoint = !stationary && !sceneCut && (pan != default ||
+                stats.Active > 0 && FrameMotionConfidence >= (HardwareOpticalFlowActive ? .2 : cappedGame ? .35 : .75));
+            FrameGenerationDetail = stationary ? "Static frame" : sceneCut ? "Scene-cut fallback" :
+                !CanGenerateMidpoint ? "Complex-motion fallback" : pan != default ? "Camera pan" :
+                HardwareOpticalFlowActive ? "NVIDIA optical flow" : "Software motion checked";
             if (!DisableFrameBudgetForDiagnostics && ++frameAnalysisSamples>3 && FrameAnalysisMs>Math.Min(HardwareOpticalFlowActive ? 10 : 6,duration/(HardwareOpticalFlowActive ? 20000.0 : 40000.0))) frameBudgetOverruns++; else frameBudgetOverruns=0;
             if (frameBudgetOverruns>=3) { frameCooldown=Clock.Now+20_000_000; CanGenerateMidpoint=false; FrameGenerationDetail="GPU budget fallback"; frameBudgetOverruns=0; }
+            if (CanGenerateMidpoint && pan != default)
+            {
+                // Start the first warp while DXGI is still finishing the
+                // preceding display slot. Validate its counters before use.
+                var shader = SynthesisShader(1, 3, out uint flags);
+                Synthesize(shader, frameGenerated!, 1, 3, flags);
+                CopyFrameStatistics();
+                firstPan = (InterpolationPairRevision, flags);
+            }
             return true;
         }
         catch (Exception error) when (error is InterpolationUnavailableException || CanFallbackFromUpscaling(error))
@@ -218,29 +245,153 @@ internal sealed unsafe partial class D3DPreview
             RtxInput: predictiveSurfaces ? source.Texture : null), sharpness, upscaler);
         LastUploadDrawMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
     }
+    Com SynthesisShader(int step, int multiplier, out uint flags)
+    {
+        // These bits belong to SynthesizeFrame in FrameInterpolation.hlsl.
+        const uint hardwareFlow = 2, skipBoundary = 4, skipAlternate = 8, skipBackground = 16;
+        flags = (uint)(Repair & (FrameRepair.FixedAreas | FrameRepair.AutoHud));
+        if (!HardwareOpticalFlowActive) return frameSynthesize!;
+        if (VerifiedPan != default)
+            return framePan ??= Shader(PanCode.Value, 18);
+
+        MotionQuality quality = MotionQualityPolicy.ForPhase(MotionQuality, step, multiplier);
+        flags |= hardwareFlow;
+        // Low keeps both direction checks. Medium can also retry a verified
+        // flow vector at a boundary. Neither performs background reconstruction.
+        if (quality == MotionQuality.Low || DisableFastBoundaryRecoveryForDiagnostics) flags |= skipBoundary;
+        if (quality == MotionQuality.Medium || DisableAlternateWarpForDiagnostics) flags |= skipAlternate;
+        if (quality is MotionQuality.Low or MotionQuality.Medium || DisableBackgroundRecoveryForDiagnostics) flags |= skipBackground;
+
+        // High checks endpoint colors and handles one-sided occlusions. Auto
+        // retains the existing switch at 40 FPS, including 30 FPS in a 60 Hz feed.
+        const long slowContentInterval = 250_000;
+        bool verifyEndpoints = quality == MotionQuality.High
+            || (quality == MotionQuality.Auto && frameCurrentDuration >= slowContentInterval);
+        return verifyEndpoints && frameSlowSynthesize != null ? frameSlowSynthesize : frameSynthesize!;
+    }
+
+    // Both RIFE and the lighter DLSS blending pass can leave two copies of
+    // a moving edge. Correct it only where both source views agree.
+    internal FrameRepair Repair { get; set; } = FrameRepair.Refine;
+
+    void ResolveNeuralDetail(GpuSurface estimate, int step, int multiplier, FrameRepair? repair = null)
+    {
+        neuralDetail ??= Shader(ShaderBytecode("Frame.RifeDetail"), 18);
+        FrameCompute(neuralDetail, frameRgb[framePrevious]!.View, frameRgb[frameCurrent]!.View,
+            frameForward!.View, frameBackward!.View, frameGenerated!.Attachment, null, null,
+            (frameWidth + 15) / 16, (frameHeight + 7) / 8, (float)step / multiplier, (uint)(repair ?? Repair), neural: estimate.View);
+    }
+
+    // Queue the remaining warps before submitting DLSS. Otherwise the next
+    // statistics read waits on the entire preceding inference. Each phase
+    // still checks its own counters before it can enter temporal history.
+    sealed class PhaseBuffer : IDisposable
+    {
+        internal readonly GpuSurface Image;
+        internal readonly Com Statistics;
+        internal (long Pair, int Count, uint Flags, nint Shader) Key;
+
+        internal PhaseBuffer(D3DPreview owner)
+        {
+            Image = new GpuSurface(owner, owner.frameWidth, owner.frameHeight, false);
+            try
+            {
+                var desc = new BufferDesc { Size = 32, Usage = 3, Cpu = 0x20000 };
+                nint buffer;
+                Native.Hr(((delegate* unmanaged[Stdcall]<nint, BufferDesc*, nint, nint*, int>)owner.device.Slot(3))
+                    (owner.device.P, &desc, 0, &buffer));
+                Statistics = new(buffer);
+            }
+            catch { Image.Dispose(); throw; }
+        }
+
+        public void Dispose() { Statistics.Dispose(); Image.Dispose(); }
+    }
+
+    PhaseBuffer?[]? preparedPhases;
+    bool phaseQueueUnavailable;
+    internal int PreparedPhaseHits { get; private set; }
+    internal bool DisablePhaseQueueForDiagnostics { get; set; }
+
+    void ReleasePhases()
+    {
+        if (preparedPhases == null) return;
+        foreach (var phase in preparedPhases) phase?.Dispose();
+        preparedPhases = null;
+    }
+
+    void Synthesize(Com shader, GpuSurface target, int step, int multiplier, uint flags)
+    {
+        ClearFrameStatistics();
+        FrameCompute(shader, frameRgb[framePrevious]!.View, frameRgb[frameCurrent]!.View, frameForward!.View,
+            frameBackward!.View, target.Attachment, null, frameStatsView, (frameWidth + 15) / 16,
+            (frameHeight + 7) / 8, (float)step / multiplier, flags);
+    }
+
+    void QueueRemainingPhases(int multiplier)
+    {
+        preparedPhases ??= new PhaseBuffer?[2];
+        for (int step = 2; step < multiplier; step++)
+        {
+            PhaseBuffer phase;
+            try { phase = preparedPhases[step - 2] ??= new PhaseBuffer(this); }
+            catch (Exception ex) when (CanFallbackFromUpscaling(ex))
+            {
+                Native.Hr(GetDeviceRemovalReason());
+                ReleasePhases();
+                phaseQueueUnavailable = true;
+                return;
+            }
+            var shader = SynthesisShader(step, multiplier, out uint flags);
+            Synthesize(shader, phase.Image, step, multiplier, flags);
+            CopyResource(phase.Statistics, frameStats!);
+            phase.Key = (InterpolationPairRevision, multiplier, flags, shader.P);
+        }
+    }
+
     public PresentedFrame RenderMidpoint(double sharpness, PreviewUpscaler upscaler) => RenderIntermediate(1, 2, sharpness, upscaler);
     public PresentedFrame RenderIntermediate(int step, int multiplier, double sharpness, PreviewUpscaler upscaler)
     {
-        if (multiplier is < 2 or > 4 || step < 1 || step >= multiplier) throw new ArgumentOutOfRangeException(nameof(step));
+        if (multiplier is < 2 or > FrameGenerationPolicy.MaximumMultiplier || step < 1 || step >= multiplier)
+            throw new ArgumentOutOfRangeException(nameof(step));
         if (framePrevious < 0) { RenderCachedFrame(sharpness, upscaler); return CachedFrame with { Duration = frameCurrentDuration / multiplier, Kind = PresentationKind.Repeated }; }
         Com source = frameRgb[framePrevious]!.View;
         long revision = frameRgbRevision[framePrevious];
         PresentationKind kind = PresentationKind.Repeated;
         long start = Stopwatch.GetTimestamp();
         GeneratedPixelFraction = UnmatchedHighContrastFraction = 0;
-        if (CanGenerateMidpoint)
+        if (CanGenerateMidpoint && ((UseVfg && TryVfg(step, multiplier)) || (UseRife && TryRife(step, multiplier)) ||
+            (UseDlssGeneration && TryGenerateDlss(step, multiplier))))
         {
-            ClearFrameStatistics();
-            // Use the content interval so 30 FPS games inside 60 FPS capture get the same checks.
-            const long slowContentInterval = 250_000; // 40 FPS in 100 ns units.
-            bool slowMotion = frameSlowSynthesize != null && frameCurrentDuration >= slowContentInterval;
-            Com shader = slowMotion ? frameSlowSynthesize! : frameSynthesize!;
-            uint flags = HardwareOpticalFlowActive ? 2u : 0u;
-            if (DisableFastBoundaryRecoveryForDiagnostics) flags |= 4u;
-            if (DisableAlternateWarpForDiagnostics) flags |= 8u;
-            if (DisableBackgroundRecoveryForDiagnostics) flags |= 16u;
-            FrameCompute(shader, frameRgb[framePrevious]!.View, frameRgb[frameCurrent]!.View, frameForward!.View, frameBackward!.View, frameGenerated!.Attachment, null, frameStatsView, (frameWidth + 15) / 16, (frameHeight + 7) / 8, (float)step / multiplier, flags);
-            var generated = ReadFrameStatistics();
+            source = frameGenerated!.View;
+            revision = ++sourceContentRevision;
+            kind = PresentationKind.Interpolated;
+        }
+        else if (CanGenerateMidpoint)
+        {
+            bool queue = multiplier is 3 or 4 && DlssActive && !AiVideo.Enabled && HardwareOpticalFlowActive
+                && (upscaler is PreviewUpscaler.Dlss or PreviewUpscaler.Dlaa) && !UseDlssGeneration && !UseRife && !UseVfg
+                && !phaseQueueUnavailable && !DisablePhaseQueueForDiagnostics;
+            if (!queue) ReleasePhases();
+            Com shader = SynthesisShader(step, multiplier, out uint flags);
+            GpuSurface image = frameGenerated!;
+            FrameStatistics generated;
+            if (multiplier == 3 && step == 1 && firstPan == (InterpolationPairRevision, flags))
+                TryMapFrameStatistics(0, out generated);
+            else if (queue && step >= 2 && preparedPhases?[step - 2] is { } phase &&
+                phase.Key == (InterpolationPairRevision, multiplier, flags, shader.P))
+            {
+                image = phase.Image;
+                TryMapFrameStatistics(0, out generated, phase.Statistics);
+                PreparedPhaseHits++;
+            }
+            else
+            {
+                Synthesize(shader, image, step, multiplier, flags);
+                generated = ReadFrameStatistics();
+            }
+            firstPan = null;
+            DiagnosticTiming?.Invoke("synthesis");
             // The synthesis pass counts high-contrast pixels with no verified warp.
             int pixels = frameWidth * frameHeight;
             UnmatchedHighContrastFraction = generated.Changed / (double)pixels;
@@ -248,7 +399,7 @@ internal sealed unsafe partial class D3DPreview
             // Allow a coherent camera pan with a localized occlusion. At 2×
             // and 3× require four times as many synthesized pixels as unmatched
             // ones, and keep the unmatched area below a fifth of the image.
-            bool enoughMotionEvidence = multiplier == 4
+            bool enoughMotionEvidence = multiplier >= 4
                 ? generated.Generated >= generated.Changed * 2
                 : HardwareOpticalFlowActive && generated.Changed <= pixels / 5
                     && generated.Generated >= generated.Changed * 4;
@@ -263,13 +414,14 @@ internal sealed unsafe partial class D3DPreview
                 GeneratedPixelFraction = generated.Generated / (double)pixels;
                 if (GeneratedPixelFraction >= .001)
                 {
-                    source = frameGenerated.View;
+                    source = image.View;
                     revision = ++sourceContentRevision;
                     kind = PresentationKind.Interpolated;
+                    if (queue && step == 1) QueueRemainingPhases(multiplier);
                 }
             }
         }
-        Com? rtxInput = kind == PresentationKind.Interpolated ? frameGenerated!.Texture : null;
+        Com? rtxInput = source == frameGenerated!.View ? frameGenerated.Texture : null;
         RenderSource(new(source, null, frameWidth, frameHeight, ContentRevision: revision, RtxInput: rtxInput), sharpness, upscaler);
         LastUploadDrawMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         // Rejected pairs keep the original cut timing at every output phase.
@@ -282,6 +434,17 @@ internal sealed unsafe partial class D3DPreview
     { DisposeInterpolation(); frameDisabled = false; FrameGenerationFailure = null; FrameGenerationDetail = "Warming up"; frameCooldown = 0; frameAnalysisSamples = frameBudgetOverruns = 0; FrameWasDuplicate = false; }
     void DisposeInterpolation()
     {
+        ReleasePhases();
+        phaseQueueUnavailable = false;
+        ReleaseRife();
+        ReleaseVfg();
+        ReleaseGeneration();
+        framePan?.Dispose();
+        framePan = null;
+        firstPan = null;
+        VerifiedPan = default;
+        neuralDetail?.Dispose();
+        neuralDetail = null;
         framePredict?.Dispose(); framePredict = null;
         predictionReadbackPending = false;
         fullscreenMotionOutput = null;

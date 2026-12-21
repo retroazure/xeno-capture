@@ -1,7 +1,7 @@
 struct Out {float4 pos:SV_POSITION; float2 uv:TEXCOORD;}; Out Vertex(uint id:SV_VertexID) { Out o; o.uv=float2((id<<1)&2,id&2); o.pos=float4(o.uv.x*2-1,1-o.uv.y*2,0,1); return o; }
 
 Texture2D image:register(t0); Texture2D chroma:register(t1); SamplerState linearClamp:register(s0);
-cbuffer Parameters:register(b0) { float4 p; float4 flags; float4 aiFootprint; };
+cbuffer Parameters:register(b0) { float4 p; float4 flags; float4 aiFootprint; float2 sourceSize; uint areas; uint sourceFormat; };
 // For enlargement an output pixel spans at most one source-texel width.
 // Reposition a bilinear sample to reproduce its exact overlap weights.
 float2 coverageSamplePosition(float2 uv, float2 scale) {
@@ -10,14 +10,17 @@ float2 coverageSamplePosition(float2 uv, float2 scale) {
  float2 coverage = saturate((center - boundary) * scale + .5);
  return (boundary - .5 + coverage) / p.xy;
 }
+float3 decodeVideo(float y, float2 uv, bool fullRange, bool bt601) {
+ float2 cc=uv-128.0/255.0;
+ if(!fullRange) y=(y-16.0/255.0)*255.0/219.0;
+ float gain=fullRange?1:255.0/224.0;
+ float3 k=bt601?float3(1.402,0.344136,0.714136):float3(1.5748,0.187324,0.468124);
+ float blue=bt601?1.772:1.8556;
+ return float3(y+k.x*cc.y*gain,y-(k.y*cc.x+k.z*cc.y)*gain,y+blue*cc.x*gain);
+}
 float3 color(float2 uv, bool nv12, float2 detailUv) {
  float3 c=image.Sample(linearClamp,detailUv).rgb;
- if(nv12) { float y=c.r; float2 cc=chroma.Sample(linearClamp,uv).rg-128.0/255.0;
-  if(flags.x<0.5) y=(y-16.0/255.0)*255.0/219.0;
-  float gain=flags.x<0.5?255.0/224.0:1;
-  float3 k=flags.y>0.5?float3(1.402,0.344136,0.714136):float3(1.5748,0.187324,0.468124);
-  float blue=flags.y>0.5?1.772:1.8556;
-  c=float3(y+k.x*cc.y*gain,y-(k.y*cc.x+k.z*cc.y)*gain,y+blue*cc.x*gain); }
+ if(nv12) c=decodeVideo(c.r,chroma.Sample(linearClamp,uv).rg,flags.x>=.5,flags.y>.5);
  return saturate(c);
 }
 float3 color(float2 uv, bool nv12) { return color(uv, nv12, uv); }
@@ -156,12 +159,33 @@ float4 Preview(float4 pos:SV_POSITION,float2 uv:TEXCOORD):SV_TARGET {
   aiColor = resampleAi(uv);
  }
  [branch] if (flags.z > 0 || p.z > .001) aiColor = filterAi(uv, aiColor);
+ // In the RGB AI variant the last constant is the original image's share.
+ [branch] if (aiFootprint.w > 0) aiColor = lerp(aiColor, chroma.SampleLevel(linearClamp, uv, 0).rgb, aiFootprint.w);
  return float4(aiColor, 1);
 #else
  // Plain draws also serve the RGB conversion used by motion analysis.
- [branch] if (flags.z <= 0 && p.z <= .001) return float4(nativeColor(uv, p.w > .5), 1);
+ float3 previewColor = 0;
+ [branch] if (flags.z <= 0 && p.z <= .001) previewColor = nativeColor(uv, p.w > .5);
  // Choose the source layout once, outside the color and edge sampling taps.
- [branch] if (p.w > .5) return float4(filterPreview(uv, true), 1);
- return float4(filterPreview(uv, false), 1);
+ else if (p.w > .5) previewColor = filterPreview(uv, true);
+ else previewColor = filterPreview(uv, false);
+ return float4(previewColor, 1);
 #endif
 }
+
+#ifdef RESTORE_HUD
+#include "HudRegions.hlsli"
+Texture2D unfiltered:register(t2);
+Texture2D unfilteredChroma:register(t3);
+float4 Restore(float4 pos:SV_POSITION,float2 uv:TEXCOORD):SV_TARGET {
+ float4 processed = Preview(pos, uv);
+ float weight = RegionWeight(uv, sourceSize, areas);
+ [branch] if (weight > 0) {
+  float3 raw = unfiltered.SampleLevel(linearClamp,uv,0).rgb;
+  if (sourceFormat & 1u)
+   raw = decodeVideo(raw.r,unfilteredChroma.SampleLevel(linearClamp,uv,0).rg,(sourceFormat & 2u)!=0,(sourceFormat & 4u)!=0);
+  processed.rgb = lerp(processed.rgb, saturate(raw), weight);
+ }
+ return processed;
+}
+#endif

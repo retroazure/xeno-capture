@@ -50,10 +50,10 @@ internal sealed unsafe partial class D3DPreview
     internal long RtxVideoSurfaceBytes => rtxRgb == null ? 0
         : (long)rtxSourceWidth * rtxSourceHeight * 4 + (long)rtxOutputWidth * rtxOutputHeight * 4;
 
-    void CheckRtxAdapter()
+    void CheckRtxAdapter(string feature = "RTX Video")
     {
         if (ForceRtxVideoUnavailable)
-            throw new RtxVideoUnavailableException("RTX Video is unavailable for this request.");
+            throw new RtxVideoUnavailableException($"{feature} is unavailable for this request.");
 
         using var dxgi = device.Query(new Guid("54ec77fa-1377-44e6-8c32-88fd5f44c84c"))
             ?? throw new RtxVideoUnavailableException("Cannot query the preview adapter.");
@@ -65,7 +65,7 @@ internal sealed unsafe partial class D3DPreview
         Native.Hr(((delegate* unmanaged[Stdcall]<nint, VideoAdapterDescription*, int>)adapter.Slot(8))(adapter.P, &description));
         RtxVideoAdapter = new string(description.Description, 0, 128).TrimEnd('\0');
         if (description.VendorId != NvidiaVendorId)
-            throw new RtxVideoUnavailableException($"The preview adapter is {RtxVideoAdapter}. RTX Video requires an NVIDIA RTX adapter.");
+            throw new RtxVideoUnavailableException($"The preview adapter is {RtxVideoAdapter}. {feature} requires an NVIDIA RTX adapter.");
     }
 
     void CheckVsr(uint result, string operation)
@@ -78,6 +78,7 @@ internal sealed unsafe partial class D3DPreview
 
     void EnsureRtxVideo(int inputWidth, int inputHeight, int outputWidth, int outputHeight)
     {
+        if (videoEffect != 0 || loadingEffect != null) DisposeRtxVideo();
         if (rtxSession != 0 && inputWidth == rtxSourceWidth && inputHeight == rtxSourceHeight
             && outputWidth == rtxOutputWidth && outputHeight == rtxOutputHeight) return;
 
@@ -116,7 +117,8 @@ internal sealed unsafe partial class D3DPreview
 
     Com PrepareVsrInput(ImageSource source)
     {
-        if (!DisableVsrDirectInputForDiagnostics && source.RtxInput is { } input)
+        if (!DisableVsrDirectInputForDiagnostics && source.RtxInput is { } input &&
+            source.Width == rtxSourceWidth && source.Height == rtxSourceHeight)
         {
             ClearPixelInputs();
             ClearComputeBindings();
@@ -132,17 +134,38 @@ internal sealed unsafe partial class D3DPreview
         rtxApi!.VsrEvaluate(rtxSession, input.P, rtxOutput!.Texture.P, (uint)size.InputWidth, (uint)size.InputHeight,
             (uint)size.OutputWidth, (uint)size.OutputHeight, DisableRtxRequestForDiagnostics ? 0u : size.Quality);
 
-    Com? TryUpscaleRtxVideo(ImageSource source, int outputWidth, int outputHeight, uint quality = 2, bool cacheOutput = false)
+    Com? TryUpscaleRtxVideo(ImageSource source, int outputWidth, int outputHeight, uint quality = 2,
+        bool cacheOutput = false, int prescale = 0, int renderHeight = 0)
     {
-        var size = new RtxVideoSize(source.Width, source.Height, outputWidth, outputHeight, quality);
+        var inputSize = AiVideoSettings.InputSize(source.Width, source.Height, prescale);
+        if (renderHeight > 0 && renderHeight < source.Height)
+            inputSize = (renderHeight * 16 / 9, renderHeight);
+        var size = new RtxVideoSize(inputSize.Width, inputSize.Height, outputWidth, outputHeight, quality);
         if (rtxDisabled && rtxFailureSize == size) return null;
 
         try
         {
+            // Both D3D11 NGX SDKs own initialization on this device. Finish
+            // a pending DLSS open before letting VSR take ownership.
+            if (quality <= 4 && (openingDlss != null || dlssRuntime != null))
+            {
+                if (openingDlss is { IsCompleted: false }) return null;
+                if (openingDlss is { } finished)
+                {
+                    openingDlss = null;
+                    if (finished.IsCompletedSuccessfully) finished.Result.Dispose();
+                    else _ = finished.Exception;
+                }
+                ResetDlss();
+            }
             if (DisableRtxRequestForDiagnostics && (outputWidth > source.Width * 4L || outputHeight > source.Height * 4L))
                 throw new RtxVideoUnavailableException("Diagnostic bicubic comparison is limited to 4× scaling.");
 
-            EnsureRtxVideo(source.Width, source.Height, outputWidth, outputHeight);
+            if (quality > 4)
+            {
+                if (!EnsureVideoEffect(size)) return null;
+            }
+            else EnsureRtxVideo(size.InputWidth, size.InputHeight, outputWidth, outputHeight);
             var key = new VsrImageKey(source.Color.P, source.ContentRevision, outputWidth, outputHeight, quality);
             if (cacheOutput && !DisableRtxRequestForDiagnostics && source.ContentRevision != 0 && lastVsrImage == key)
             {
@@ -150,26 +173,30 @@ internal sealed unsafe partial class D3DPreview
                 RtxVideoRequested = true;
                 return rtxOutput!.View;
             }
-
-            if (lastVsrQuality >= 0 && lastVsrQuality != (int)quality)
-                CheckVsr(rtxApi!.VsrSynchronize(rtxSession), "Complete NVIDIA VSR before quality change");
-            Com input = PrepareVsrInput(source);
-            if (ForceRtxVideoBltUnavailable)
-                throw new RtxVideoUnavailableException("Forced SDK evaluation failure.");
-
-            uint result = EvaluateVsr(input, size);
-            if (result == VsrInitializationLost)
+            if (videoEffect != 0) RunVideoEffect(source);
+            else
             {
-                // A retained preview can outlive the other window's SDK shutdown.
-                // Recreate once when the runtime reports its initialization was lost.
-                DisposeRtxVideo();
-                EnsureRtxVideo(source.Width, source.Height, outputWidth, outputHeight);
-                VsrInitializationRecoveries++;
-                input = PrepareVsrInput(source);
-                result = EvaluateVsr(input, size);
-            }
 
-            CheckVsr(result, "Evaluate NVIDIA VSR");
+                if (lastVsrQuality >= 0 && lastVsrQuality != (int)quality)
+                    CheckVsr(rtxApi!.VsrSynchronize(rtxSession), "Complete NVIDIA VSR before quality change");
+                Com input = PrepareVsrInput(source);
+                if (ForceRtxVideoBltUnavailable)
+                    throw new RtxVideoUnavailableException("Forced SDK evaluation failure.");
+
+                uint result = EvaluateVsr(input, size);
+                if (result == VsrInitializationLost)
+                {
+                    // A retained preview can outlive the other window's SDK shutdown.
+                    // Recreate once when the runtime reports its initialization was lost.
+                    DisposeRtxVideo();
+                    EnsureRtxVideo(size.InputWidth, size.InputHeight, outputWidth, outputHeight);
+                    VsrInitializationRecoveries++;
+                    input = PrepareVsrInput(source);
+                    result = EvaluateVsr(input, size);
+                }
+
+                CheckVsr(result, "Evaluate NVIDIA VSR");
+            }
             VsrEvaluations++;
             lastVsrQuality = (int)quality;
             lastVsrImage = DisableRtxRequestForDiagnostics ? null : key;
@@ -218,6 +245,7 @@ internal sealed unsafe partial class D3DPreview
             rtxApi!.VsrDestroy(rtxSession);
             rtxSession = 0;
         }
+        ReleaseVideoEffect();
         verifiedRtxModel?.Dispose();
         verifiedRtxModel = null;
         rtxOutput?.Dispose();

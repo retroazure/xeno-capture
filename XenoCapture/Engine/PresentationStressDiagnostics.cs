@@ -40,8 +40,27 @@ internal static class PresentationStressDiagnostics
         CheckSourcePacingPolicy();
         checks["sourcePacingPolicy"] = "pass";
         checks["steadyFullscreenCadencePolicy"] = CheckSteadyFullscreenCadence();
+        checks["adaptiveSourcePacing"] = CheckAdaptiveSourcePacing();
         void Save() => File.WriteAllText(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(checks, new JsonSerializerOptions { WriteIndented = true }));
         void Stage(string text) => File.WriteAllText(Path.Combine(folder, "stage.txt"), text);
+        if (Environment.GetCommandLineArgs().Contains("--benchmark-pan"))
+        {
+            Stage("Synthetic 1080p60 pan");
+            if (Environment.GetCommandLineArgs().Contains("--write-clip"))
+                checks["clip"] = await RecordingDiagnostics.WritePan(folder);
+            else
+                checks["pan"] = await MeasurePan();
+            checks["result"] = "PASS";
+            Save();
+            return;
+        }
+        if (Array.IndexOf(Environment.GetCommandLineArgs(), "--source-policy-only") >= 0)
+        {
+            checks["result"] = "PASS";
+            Stage("complete");
+            Save();
+            return;
+        }
         if (Array.IndexOf(Environment.GetCommandLineArgs(), "--startup-latency-only") >= 0)
         {
             Stage("preview startup");
@@ -288,6 +307,44 @@ internal static class PresentationStressDiagnostics
             throw new InvalidOperationException("Display pacing did not respect the refresh phase or hold limit.");
     }
 
+    static object CheckAdaptiveSourcePacing()
+    {
+        var cases = new List<object>();
+        void Check(int hz, long period, long jitter, bool steady, long holdLimit, long gapTolerance)
+        {
+            FullscreenSourceCadence cadence = default;
+            long previous = 0, maxError = 0, maxHold = 0;
+            for (int i = 0; i < 240; i++)
+            {
+                // Independent clocks drift by 8 microseconds per input frame.
+                long time = 1_000_000 + i * period;
+                long arrival = time + 8_000 + i * 80 + (i % 2) * jitter;
+                long due = cadence.Deadline(time, period, arrival, hz, steady);
+                if (due < arrival || due - arrival > holdLimit || (i < 24 && due != arrival))
+                    throw new InvalidOperationException("Adaptive pacing waited during warmup or exceeded its latency budget.");
+                if (i > 60) maxError = Math.Max(maxError, Math.Abs(due - previous - period));
+                maxHold = Math.Max(maxHold, due - arrival);
+                previous = due;
+            }
+            if (maxError > gapTolerance)
+                throw new InvalidOperationException($"Adaptive pacing missed its cadence target at {hz} Hz ({maxError / 10000.0:F3} ms).");
+
+            long restart = 1_000_000 + 241 * period;
+            if (cadence.Deadline(restart, period, restart, hz, steady) != restart)
+                throw new InvalidOperationException("Adaptive pacing retained a target across a skipped capture.");
+            cases.Add(new { hz, period, steady, injectedJitterMs = jitter / 10000.0,
+                maximumHoldMs = maxHold / 10000.0, maximumScheduledGapErrorMs = maxError / 10000.0 });
+        }
+        Check(240, 166_667, 5_000, true, 0, 5_100);
+        Check(240, 166_667, 50_000, false, 20_000, 30_100);
+        Check(144, 166_667, 50_000, true, 20_000, 30_100);
+        Check(240, 166_667, 50_000, true, 80_000, 1_000);
+        Check(180, 166_667, 50_000, true, 80_000, 1_000);
+        Check(240, 83_333, 30_000, true, 41_666, 1_000);
+        Check(60, 166_667, 50_000, true, 0, 50_100);
+        return cases;
+    }
+
     static object CheckSteadyFullscreenCadence()
     {
         const long period = 166_667, baseTime = 1_000_000, lag = 8_000, jitter = 30_000;
@@ -302,7 +359,7 @@ internal static class PresentationStressDiagnostics
                 throw new InvalidOperationException("Steady pacing rejected a matching refresh rate.");
             FullscreenSourceCadence cadence = default;
             long previousDue = 0, maxDeviation = 0, maxHold = 0;
-            long holdLimit = FullscreenSourceCadence.MaximumHold(hz);
+            long holdLimit = FullscreenSourceCadence.MaximumHold(period);
             for (int i = 0; i < 240; i++)
             {
                 long time = baseTime + i * period;
@@ -384,6 +441,138 @@ internal static class PresentationStressDiagnostics
                 maximumDeviceClockHoldMs = maximumDeviceHold / 10000.0 });
         }
         return cases;
+    }
+
+    static async Task<object> MeasurePan()
+    {
+        var args = Environment.GetCommandLineArgs();
+        bool fastTurns = args.Contains("--fast-turns");
+        var source = new PacedVideoBackend(1920, 1080, pan: true, fastTurns: fastTurns);
+        var main = new MainWindow(false, false, (_, _) => new CaptureStream(() => source, TimeSpan.FromSeconds(2)))
+            { ShowActivated = false };
+        main.Show();
+        try
+        {
+            main.DiagnosticPrepareInput();
+            bool vfg = args.Contains("--vfg-2x");
+            if (args.Contains("--adaptive-4x"))
+                main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Adaptive4x);
+            if (args.Contains("--adaptive-3x"))
+                main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Adaptive3x);
+            if (vfg) main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Vfg2x);
+            if (args.Contains("--dlssg-2x"))
+                main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Dlss2x);
+            await main.DiagnosticConnect();
+            await WaitFor(() => main.DiagnosticHasFrame);
+            var display = args.Contains("--secondary-display")
+                ? System.Windows.Forms.Screen.AllScreens.First(s => !s.Primary)
+                : System.Windows.Forms.Screen.PrimaryScreen!;
+            await main.DiagnosticFullscreenOnDisplay(display.Bounds);
+            var host = main.DiagnosticPreview!;
+            int preparingFrames = 0;
+            if (args.Contains("--auto-hud")) main.AutoHud.IsChecked = true;
+            if (args.Contains("--restore-hud"))
+            {
+                main.HudArea.SelectedIndex = 6;
+                main.HudCenter.IsChecked = main.HudUpperRight.IsChecked = true;
+                main.RestoreHud.IsChecked = true;
+                if (!host.RestoreHud || (host.Repair & FrameRepair.HudRegions) != (FrameRepair)(5 << 13))
+                    throw new InvalidOperationException("Protected areas did not reach fullscreen.");
+            }
+            if (args.Contains("--smart-pan"))
+            {
+                main.SmartSr.IsChecked = true;
+                main.DiagnosticSelectAiVideo(true, 1440, 2);
+                await WaitFor(() => host.AiVideoActive);
+                if (!host.AiVideoStatus.StartsWith("Smart SR", StringComparison.Ordinal))
+                    throw new InvalidOperationException(host.AiVideoStatus);
+            }
+            if (args.Contains("--double-pan"))
+            {
+                main.SecondResolution.SelectedIndex = 1;
+                main.SecondModel.SelectedIndex = 1;
+                long before = main.DiagnosticPresented;
+                main.DiagnosticSelectAiVideo(true, 1080, 2);
+                var clock = Stopwatch.StartNew();
+                while (!host.AiVideoStatus.StartsWith("Double SR", StringComparison.Ordinal))
+                {
+                    if (clock.ElapsedMilliseconds > 30000)
+                        throw new InvalidOperationException($"Second pass startup failed: {host.AiVideoStatus}");
+                    await Task.Delay(10);
+                }
+                preparingFrames = (int)(main.DiagnosticPresented - before);
+            }
+            if (args.Contains("--high-bitrate") || args.Contains("--streaming"))
+            {
+                var model = args.Contains("--streaming") ? VideoModel.Streaming : VideoModel.HighBitrate;
+                main.AiModel.SelectedIndex = (int)model;
+                long before = main.DiagnosticPresented;
+                main.DiagnosticSelectAiVideo(true, 1440, 3);
+                var clock = Stopwatch.StartNew();
+                while (!host.AiVideoActive)
+                {
+                    if (host.AiVideoFallbackReason != null || clock.ElapsedMilliseconds > 30000)
+                        throw new InvalidOperationException(host.AiVideoFallbackReason ?? "Model startup timed out.");
+                    await Task.Delay(10);
+                }
+                preparingFrames = (int)(main.DiagnosticPresented - before);
+                if (host.AiVideo.Model != model) throw new InvalidOperationException("Wrong RTX model.");
+            }
+            if (args.Contains("--dlss-pan"))
+            {
+                host.DiagnosticSerialPhases = args.Contains("--serial-phases");
+                if (args.Contains("--fixed-qhd")) main.DlssTarget.SelectedIndex = 1;
+                long before = main.DiagnosticPresented;
+                main.DiagnosticSelectUpscaler(PreviewUpscaler.Dlss);
+                await WaitFor(() => host.DlssActive);
+                preparingFrames = (int)(main.DiagnosticPresented - before);
+            }
+            if (vfg) await WaitFor(() => host.FrameGenerationStatus.Contains("NVIDIA VFG"));
+            if (args.Contains("--dlssg-2x")) await WaitFor(() => host.FrameGenerationStatus.Contains("NVIDIA DLSS-G"));
+            await Task.Delay(1500);
+            var stamps = new List<long>(2000);
+            long startPans = Interlocked.Read(ref host.VerifiedPanPairs);
+            var reasons = new List<object>();
+            host.DiagnosticRepeat = (step, reason, confidence, unmatched, generatedFraction) =>
+            {
+                lock (stamps)
+                    if (reasons.Count < 32)
+                        reasons.Add(new { index = stamps.Count, step, reason, confidence, unmatched, generatedFraction });
+            };
+            int repeats = 0, generated = 0;
+            void Record(PresentedFrame frame)
+            {
+                lock (stamps)
+                {
+                    stamps.Add(Clock.Now);
+                    if (frame.Kind == PresentationKind.Repeated) repeats++;
+                    if (frame.Kind == PresentationKind.Interpolated) generated++;
+                }
+            }
+            host.FramePresented += Record;
+            try { await Task.Delay(12000); }
+            finally { host.FramePresented -= Record; host.DiagnosticRepeat = null; }
+            long[] times;
+            object[] repeatDetails;
+            int repeatedFrames, generatedFrames;
+            lock (stamps)
+            {
+                times = stamps.ToArray();
+                repeatedFrames = repeats;
+                generatedFrames = generated;
+                repeatDetails = reasons.ToArray();
+            }
+            if (times.Length < 100) throw new InvalidOperationException("Insufficient preview samples.");
+            var intervals = times.Zip(times.Skip(1), (a, b) => (b - a) / 10000.0).Order().ToArray();
+            return new { display.Bounds.Width, display.Bounds.Height, refreshHz = DisplayTiming.RefreshRate(host.Handle),
+                host.DlssStatus, serial = host.DiagnosticSerialPhases,
+                fps = intervals.Length * 1000 / intervals.Sum(), p99 = intervals[(int)(intervals.Length * .99)],
+                gapsOver25 = intervals.Count(g => g > 25), maxGapMs = intervals[^1],
+                accepted = times.Length, repeatedFrames, generatedFrames, host.FrameGenerationStatus, host.FrameWaitTimeouts,
+                preparingFrames, host.DlssActive, host.AiVideoStatus, reasons = repeatDetails, fastTurns,
+                panPairs = Interlocked.Read(ref host.VerifiedPanPairs) - startPans };
+        }
+        finally { await main.DiagnosticClose().WaitAsync(TimeSpan.FromSeconds(8)); }
     }
 
     static async Task<Dictionary<string, object>> RunNativePlayback(bool aiMotion = false, bool steadyOnly = false)
@@ -548,7 +737,14 @@ internal static class PresentationStressDiagnostics
                     if (FullscreenSourceCadence.RefreshInterval(period, hz) == 0) continue;
                     await main.DiagnosticFullscreenOnDisplay(screen.Bounds);
                     var host = main.DiagnosticPreview ?? throw new InvalidOperationException("No fullscreen host for steady pacing.");
-                    if (steadyAi) await WaitFor(() => host.AiVideoActive);
+                    if (steadyAi)
+                    {
+                        try { await WaitFor(() => host.AiVideoActive); }
+                        catch (TimeoutException ex)
+                        {
+                            throw new TimeoutException($"AI startup on {hz} Hz display: {host.AiVideoStatus} {host.AiVideoFallbackReason} {main.DiagnosticPreviewError}", ex);
+                        }
+                    }
                     if (aiBurstCheck)
                     {
                         double replacementAgeMs = await CheckAiHoldReplacement(host);

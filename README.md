@@ -2,7 +2,7 @@
 
 Xeno Capture is an open-source Windows x64 app for viewing and recording HDMI video from a capture card. Play in a window or fullscreen on a monitor you choose, listen to capture audio on your PC, and save local MP4 recordings or PNG snapshots. The desktop app uses WPF and Direct3D 11.
 
-**Frame generation and NVIDIA RTX Video AI upscaling are experimental preview features.** They process the captured image on the PC, are off by default, and leave recordings and snapshots on their existing paths. Use the standard preview to see the source cadence with the least processing.
+**Frame generation, RTX Video, DLSS and DLAA are experimental preview features.** They process the captured image on the PC, are off by default, and leave recordings and snapshots on their existing paths. Use the standard preview to see the source cadence with the least processing.
 
 ## Scope
 
@@ -16,37 +16,90 @@ See the [Quick Start](QUICK%20START.txt) for setup and the [license section](#li
 
 Use the appearance button in the top bar to switch between light and dark mode. Xeno Capture saves the selection with its other preferences. On first launch it imports settings from the previous app name when a Xeno settings file is absent.
 
-Use **Feedback** in the top bar to control interface sounds and animations. Both are on by default. Motion follows the Windows animation setting. Entering fullscreen expands the rounded window with a soft rebound. Hover the top-right corner to reveal **Exit fullscreen**. The button, Esc and F11 guide the image into the embedded preview, including when fullscreen uses another monitor. Interface sounds are paused during recording. A saved default recording folder with the previous app name moves to Xeno Capture under the same parent.
+Use **Feedback** in the top bar to control interface sounds and animations. Both are on by default. Motion follows the Windows animation setting. Entering fullscreen expands the rounded window with a soft rebound. Move the pointer to the top center to reveal window controls. Fullscreen offers minimize, exit and close. The top-right corner also reveals the fullscreen controls. The button, Esc and F11 guide the image into the embedded preview, including when fullscreen uses another monitor. Interface sounds are paused during recording. A saved default recording folder with the previous app name moves to Xeno Capture under the same parent.
 
 ## Experimental AI preview upscaling
 
-Xeno Capture starts with **Standard · Fast scaling** and **AI Video Super Resolution** off. To use the optional AI filter, enable it under **Output**, choose Auto / 720p / 1080p / **1440p** / **4K**, and select Performance, Balanced, High or Ultra. High is the initial quality choice. The target controls the GPU processing resolution even in a smaller preview window. Aspect ratio is preserved, and an input larger than the target keeps its resolution. The status reports the actual processed size. At native size it can enhance the image without enlarging it. The preview integrates more of the AI output when fitting a large target into a smaller window, and preserves more local contrast when enlarging a smaller AI target.
+Xeno Capture starts with **Standard · Fast scaling** and **AI Video Super Resolution** off. Enable the AI switch under **Output** to choose a model.
 
-Both AI upscaling controls use NVIDIA's RTX Video Super Resolution model for finished video frames. NVIDIA DLSS runs inside supported games and needs game-engine inputs outside the HDMI capture feed. [NVIDIA's explanation](https://nvidia.custhelp.com/app/answers/detail/a_id/5448)
+| Model | When to try it | Quality |
+| --- | --- | --- |
+| Standard | General RTX Video enhancement | Performance, Balanced, High, Ultra |
+| High bitrate | Clean HDMI game capture | Performance, Balanced, High, Ultra |
+| Streaming | Compression artifacts in streamed video | Balanced, Ultra |
+| Deblur | Soft edges at the original resolution | Performance, Balanced, High, Ultra |
+| Denoise | Noise at the original resolution | Performance, Balanced, High, Ultra |
 
-While enabled, the separate filter takes priority over the saved preview-upscaler selection. Turning it off restores Standard, Normal or RTX Video. Recordings and audio keep their existing source paths. No new runtime/model download is added. High/Ultra and larger targets cost more GPU time; choose a lower quality if the selected frame-generation rate cannot be sustained. A 4K processing target on a lower-resolution monitor is fitted back to that monitor; it does not change Windows display resolution.
+The four additional models require the optional NVIDIA Video Effects runtime in the local build. Xeno continues to display the source while the model loads. Check the preview status for the actual processing size or a fallback.
 
-Loaded AI features are reused when target dimensions change. Byte-identical retained capture packets reuse upload and inference output; changed pixels invalidate the cache. Pacing follows packet arrival times rather than GPU completion times. Fullscreen handoff keeps the loaded device and AI feature, then attaches a new presentation surface after the outgoing render thread releases it. Disconnect fences and releases the GPU resources. For Auto AI sizing, fullscreen briefly waits for its initial layout to settle before attaching the presentation surface. First use on a new renderer still initializes the SDK; this is not an end-to-end latency guarantee. See **AI PREVIEW AND PACING REVIEW.md** for measured results and limits.
+Start with **Auto** or **1440p** and leave **RTX input pre-scale** off to preserve source detail. Fixed targets range from 720p through 8K. Xeno keeps the aspect ratio and fits the processed result to the window. Higher targets can reduce frame rate or exceed GPU limits. To lighten the input workload, choose a smaller input size or 50–90% of the source dimensions. Deblur and Denoise always use the source resolution.
+
+**AI effect strength** blends the processed image with the source for RTX Video, DLSS and DLAA. Lower it if fine textures look overprocessed. This changes the final image only. To save GPU time, lower the processing resolution or turn off the effect.
+
+**Smart SR · Detect render size** is experimental. Try it with Standard and the second pass off if a console sends an already enlarged image. For example, Xeno can detect a 720p picture enlarged to 1080p, reduce it to 720p and send that to RTX Video. Your output target stays the same. The status shows the estimate or “original input”. Smart SR temporarily replaces manual input pre-scaling.
+
+The detector samples small areas of 16:9 video at 720p, 1080p, 1440p or 2160p. It looks for common bilinear scaling patterns in both directions and requires three matching observations before switching. It can miss other scaling methods or mistake a repeating texture for scaling. Disable it if fine lines soften or the estimate changes frequently.
+
+**Second RTX pass** is optional. Try Standard at 1080p followed by High bitrate · Balanced at 1440p. For compressed footage the second pass also offers Streaming · Balanced or Ultra. Choose a target larger than the first pass. The preview keeps the first result during loading, on failure, or if the second pass would not enlarge it. Both passes stay on the GPU and reuse unchanged frames. Two passes require more GPU time and memory, and can sharpen compression artifacts. Deblur and Denoise run alone.
+
+### DLSS Super Resolution and DLAA
+
+Scaling and frame generation each have a motion selector. Auto uses optical flow for DLSS. Choose Zero vectors to test a stationary scene without estimated displacement. This can increase ghosting in motion.
+
+Turn **AI Video Super Resolution** off and choose **DLSS Super Resolution** or **DLAA** under **Preview upscaling** on a supported RTX GPU. Start with model K. K, M and L select NVIDIA presets.
+
+- **DLAA processing resolution** defaults to **Native**. Pick 720p, 1080p, QHD or 4K through 8K to resize the source before anti-aliasing. DLAA uses the same dimensions for input and output. A larger grid costs GPU time and memory and cannot recover details missing from the capture.
+- **DLSS processing resolution** defaults to **Auto**. It fits the preview and uses DLAA when enlargement is unnecessary. For a fixed processing target, select QHD or 4K through 8K. Quality, Balanced, Performance and Ultra Performance are SDK hints.
+- **DLSS input pre-scale** optionally reduces the image before reconstruction to fit 720p, 900p, 1080p, 1440p or 50–90% of the original dimensions. Leave it off for maximum input detail. DLAA ignores this control.
+
+The two modes remember their resolutions separately. Both preserve the source aspect ratio and leave recordings unchanged.
+
+The preview continues during DLSS runtime startup. Changing resolution reuses the device runtime. Auto waits for 120 ms of stable window dimensions before changing the processing size. A change of processing size still creates a new feature on the render thread, so a short pause is possible. For the most consistent results when switching between preview and fullscreen, select a fixed target.
+
+This experimental integration uses NVIDIA NGX. It estimates movement from captured pixels and supplies approximate depth. Watch for trails around text, fast turns and newly visible scenery. Check the preview status for active processing and fallbacks. Start with frame generation off and try 1440p before increasing the processing size. Large targets may exceed the available GPU memory or frame budget.
+
+The separate **AI Video Super Resolution** switch takes priority over all preview upscalers. Turning it off restores the saved selection. GPU effects run locally and leave the display mode, audio and recording settings unchanged.
+
+DLSS and DLAA use a fixed sampling grid for captured frames to reduce shimmer around still text. Xeno estimates movement from pixels and has no access to the game's depth buffer. Fast turns and newly visible scenery can still show trails.
+
+Xeno reuses inference output for identical retained capture packets. Fullscreen handoff keeps the renderer and replaces the presentation surface. Changes to model or resolution may require fresh GPU resources. The cadence estimator pairs successive capture times to reduce the effect of alternating early and late deliveries. It cannot replace missing source frames or guarantee a particular display latency.
 
 ## Experimental frame generation
 
-**Output → Sync preview to display** is on by default. The preview synchronizes presentation to the monitor's vertical refresh with a one-frame DXGI queue. With frame generation off or set to Gap recovery, the preview can also hold an early frame for up to 2 ms when the display refresh is at least twice the capture rate. Fullscreen can hold an early frame for up to one refresh interval, capped at 6 ms, to align it to the display when DXGI timing is available and the refresh rate closely matches a whole multiple of the capture rate. Late frames and irregular bursts skip the hold. Turn display sync off to prioritize the newest frame at the next available slot.
+**Output → Sync preview to display** is on by default. The preview uses a one-frame DXGI queue. With frame generation **Off** and a display running at least twice the capture rate, Xeno checks 24 frame intervals for uneven delivery. If jitter persists, it can hold an early frame for up to 2 ms in the preview or fullscreen. Rendering starts before the wait, so upscaling can use that time. Stable feeds skip the wait. Turn sync off to use the next available presentation slot.
 
-Enable **Output → Steady fullscreen cadence** with display sync on and frame generation set to **Off** or **Gap recovery** to reduce delivery jitter. It works with matching rates such as 60 FPS at 120, 180 or 240 Hz. A frame that arrives early may wait up to 3 ms to absorb capture jitter. The scheduler follows small, consistent shifts in capture timestamps to avoid adding that wait when the input clock is stable. Late frames use the next available refresh, and mismatched rates use ordinary sync. Windows keeps its selected display mode.
+**Output → Steady fullscreen cadence** gives early frames more time to absorb jitter when the display refreshes two, three or four times per capture. For 59.94 or 60 FPS, try 120, 180 or 240 Hz. The limit is half a capture interval or 8 ms, whichever is shorter. This option requires display sync on and frame generation **Off**. Windows keeps its selected display mode.
 
-Choose **Frame generation → Gap recovery · Late frames only** to fill isolated capture gaps. When a frame arrives late, the preview can use one predicted image from the last two real frames. A fresh capture takes priority. This mode supports up to 1080p input and needs display refresh of at least twice the capture rate. It skips prediction when motion is uncertain or a presentation slot is unavailable.
+Choose **Output → Frame generation**. Generation supports input up to 1080p. A 30 FPS game captured at 60 FPS may deliver each frame twice. Leave **Force 30 FPS game cadence** off for automatic detection. A 2× multiplier targets 60 FPS for that game and 120 FPS for genuine 60 FPS motion. The GPU and display must sustain the target.
 
-Choose **Output → Frame generation → Predictive 60, 120 or 180 FPS** to try the low-latency preview. Each new capture takes priority. The GPU estimates motion from the two most recent distinct images to fill spare presentation slots without waiting for a future capture. The target is capped by display refresh, and the preview skips prediction when motion is uncertain or the GPU misses a slot. Prediction supports up to 1080p input and can show artifacts when motion changes abruptly. Use **Preview upscaling → Normal · Adaptive detail** to sharpen enlarged output, or select RTX Video Super Resolution on compatible hardware. Capture, GPU processing and display still contribute to end-to-end latency.
+- **Adaptive 2×–8×** uses Xeno's motion checks with NVIDIA hardware optical flow where available and a software fallback. Auto chooses a multiplier for the display. Mixed quality settings prioritize the middle phase.
+- **Smooth 2×** allows one extra capture interval to handle irregular repeats in 30 FPS games on a 60 FPS feed.
+- **NVIDIA VFG 2×–8×**, **VFG Auto** and **VFG Smooth 2×** use NVIDIA Video Effects on compatible GPUs. Default quality uses Medium. The mixed quality options give the central frame the higher setting. Auto chooses a multiplier that fits the display.
+- **VFG Medium flow resolution** offers the default 540p and experimental 720p, 864p and 1080p choices. It changes motion estimation for Medium phases only. Higher settings can improve a moving edge at additional GPU cost. This depends on the bundled runtime. Xeno sets a temporary process environment variable during Medium inference for custom sizes and leaves existing overrides alone.
+- **DLSS 2×, 3×, 4× and 6×** use NVIDIA Frame Generation on supported hardware. Performance mode requests lighter blending. The driver and GPU determine available multipliers.
+- **RIFE 2×** uses 4.26 and **3×** uses 4.22 Lite through DirectML. With hardware optical flow, Xeno can run the neural pass at 640×360 for 1080p input and reconstruct at source resolution. This saves GPU time but fine motion may lose detail.
 
-Choose **Output → Frame Generation → Adaptive 2×, 3× or 4×**. Supported NVIDIA GPUs use their hardware optical-flow engine; other supported configurations retain the software motion fallback. The app automatically detects repeated images in a 60 FPS feed from a 30 FPS game. Its targets are then 60, 90 and 120 FPS. For 60 FPS content, the corresponding targets are 120, 180 and 240 FPS. Leave **Force 30 FPS game cadence** unchecked for automatic detection; the saved override is available when needed. The screen must support the selected target rate. Input is limited to 1080p for generation.
+Try **Auto-detect HUD edges** during frame generation if text or icons wobble. Xeno looks for high-contrast edges that stay in place across two source frames. It can also hold stationary scenery or miss animated and translucent graphics. Leave it off to avoid the extra GPU work.
+
+Use **Protected HUD areas** to hold a reticle or a corner minimap at the original cadence. Choose **Multiple areas** to combine the center with any of the four corners. **Hold lower subtitle area** protects bottom-center captions. Each fixed region includes its background. You can combine these regions with automatic edge detection.
+
+Turn on **Keep HUD free of preview effects** to restore the selected areas after sharpening and upscaling. This also exposes the area selector when frame generation is off. The preview blends the edges of the restored areas into the surrounding image. This option applies to fixed regions and the subtitle area. Automatic edge detection still operates only on generated frames. Recordings use the original capture.
+
+**Adaptive 3×** and **Auto** at 3× can recognize a uniform horizontal or vertical pan on the hardware optical flow path. Xeno checks 512 locations across each pair of source images for a unique translation. When the check succeeds, the GPU verifies the two endpoints at each pixel and prepares the first intermediate image before the next presentation slot. The status shows **Camera pan**. Rotation, perspective changes, competing objects and ambiguous patterns can still need optical flow. If Xeno cannot verify the motion, it can repeat an image to avoid a distorted frame.
+
+Adaptive 3× and 4× with DLSS or DLAA and hardware flow can prepare additional intermediate images from the current pair before reconstruction. At 1080p, this uses about 8 MiB or 16 MiB of extra GPU memory respectively. Each image still passes the motion checks. Xeno can reduce the multiplier when the display path cannot sustain it.
+
+For VFG, RIFE and DLSS generation, try **Repair screen borders** when a camera pan distorts the outside edges, or **Reduce flicker** if nearly stationary details pulse. Both start off. **Refine motion edges** uses matching motion in the two source frames to correct displaced details. It starts on for VFG, RIFE and DLSS performance mode with motion vectors. These experimental controls affect generated images only.
+
+The models can take several seconds to initialize. Xeno can use its own interpolation while preparing them or when the chosen engine is unavailable. Check the active engine and actual generated FPS in the status display. Xeno skips expired generated frames and can lower the multiplier after sustained misses. This protects the next captured frame when the GPU falls behind.
 
 Adaptive interpolation adds one content frame of buffering. For 30 FPS games, NVIDIA optical flow checks whether a motion estimate points to matching pixels in both source frames. The preview can use a single verified warp at an occlusion or hold pixels from the nearer source when the match is uncertain. The hardware path also checks an individual flow vector at rejected high-contrast boundaries in faster captures. It uses the recovered motion only when both endpoints agree. Adaptive modes hold the previous source frame until a scene cut is due. The shader checks that motion agrees across both endpoints and rejects frame pairs with too much unsupported high-contrast motion. Complex motion can still produce artifacts or repeats. The extra frames can make motion look smoother. Controller response still follows the console and capture path. **Off** shows the latest captured frame at the next available presentation slot. The same path is used when frame generation is unavailable. The FPS display separates accepted presentations, accepted generated frames, and capture input frames. These are software measurements, not physical display scanout or button-to-screen latency.
 
 **Preview Upscaling → RTX Video Super Resolution** runs the same model when enlarging the preview. **AI Active** appears after successful model evaluation. This mode requires a compatible NVIDIA RTX GPU, driver, and matching GPU files. First use initializes the model and can pause output temporarily. **Normal** uses NVIDIA Image Scaling and **Standard** uses fast scaling. **Performance** uses basic scaling and skips preview sharpening and fullscreen edge smoothing to reduce GPU work. The separate AI Video Super Resolution switch takes priority when enabled. If RTX Video is unavailable, the app falls back to Normal, then Standard.
 
-Keep the matching **gpu** folder beside **XenoCapture.exe**. Xeno Capture verifies the bridge and NVIDIA model before loading them and uses the existing preview fallbacks if verification fails. It contains the compiled bridge, NVIDIA's verified model DLL and its license. No separate .NET installation is needed for the standalone package. Frame generation and enhancement apply to preview; recording retains its own source-rate and resolution settings.
+Keep the matching **gpu** folder beside **XenoCapture.exe**. Xeno checks the expected hashes of its DLSS, VFG and RIFE bridges and their required libraries and models. The standalone package includes the .NET runtime. Effects apply only to preview.
 
-Frame generation adapts its scheduling margin to the measured GPU work and skips expired output phases. On high-refresh displays, Adaptive 4× can switch to evenly spaced 3× output when presentation repeatedly misses the 4× rate. The status shows the active rate. Changing generation mode, refresh rate, or the selected upscaler rechecks the rate. Byte-identical capture repeats bypass motion analysis and reuse completed Normal or RTX upscaling output. For advertised NV12 capture modes, preview uploads the native format directly. An incompatible negotiation or first frame falls back to RGB conversion.
+Frame generation adapts its scheduling margin to the measured GPU work and skips expired output phases. On high-refresh displays, Xeno can reduce the multiplier when presentation repeatedly misses its target. The status shows the active rate. Changing generation mode, refresh rate, or the selected upscaler rechecks the rate. Byte-identical capture repeats bypass motion analysis and reuse completed Normal or RTX upscaling output. For advertised NV12 capture modes, preview uploads the native format directly. An incompatible negotiation or first frame falls back to RGB conversion.
 
 ## Start playing
 
@@ -104,12 +157,15 @@ For a source build, use MSVC and the Windows SDK versions configured in `tools/B
 
 1. Run `./tools/Build-GpuBridge.ps1 -SdkRoot <sdk-directory> -OutputDirectory ./XenoCapture/Native/bin` from the project root to build the bridge. The bridge links the SDK's NGX library and uses NVIDIA's MIT-licensed Optical Flow headers. The NVIDIA driver supplies `nvofapi64.dll`.
 2. Place the SDK's `bin/Windows/x64/rel/nvngx_vsr.dll` and `NVIDIA_RTX_Video_SDK_License.pdf` from the SDK root in `XenoCapture/ThirdParty/RTXVideo`.
+3. For DLSS, review the [NVIDIA SDK terms and source](https://github.com/NVIDIA/DLSS/tree/9981c6350dc58c0ce21f024fd65e31e851c31689). Run `./tools/Build-DlssBridge.ps1 -SdkRoot <unmodified-sdk-root>` with the actual release libraries, including the Git LFS files.
+4. For RIFE, extract Microsoft.ML.OnnxRuntime.DirectML 1.24.4 and Microsoft.AI.DirectML 1.15.4 into a shared staging folder. Keep the ONNX license as LICENSE and DirectML license as LICENSE.txt. Save each package's third-party notices under the names in `tools/Build-RifeBridge.ps1`. Include [Practical-RIFE's license](https://github.com/hzwer/Practical-RIFE/blob/main/LICENSE) as RIFE-LICENSE.txt and the [vs-mlrt models](https://github.com/AmusementClub/vs-mlrt/releases/tag/external-models) under `rife_v2`. Run `./tools/Build-RifeBridge.ps1 -SdkRoot <staging-folder>`. Both scripts build local optional components before publishing.
+5. For a local build with VFG and the additional RTX Video models, supply an authorized copy of the NVIDIA Video Effects 1.3.0 runtime and its accompanying notices. Include the frame generation and super resolution modules and the matching 1.8.3.0 VSR library. Run `./tools/Build-VfgBridge.ps1 -Runtime <runtime-folder> -Licenses <notices-folder>` before publishing locally. The script checks the NVIDIA signatures and pinned hashes. Keep these components local unless you have confirmed redistribution rights.
 
 For Android USB support, download the [official scrcpy 5.0.1 Windows x64 ZIP](https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1) and pass its path to `./build.ps1 -Standalone -AndroidUsbArchive <zip-path>`. The script verifies the ZIP before staging the `android` folder. Keep that folder next to the executable. Xeno Capture copies the expected files to a per-user session directory, verifies the copies, and makes the directory read-only for the session. Windows system DLLs take priority when the helpers start.
 
 Use `tools/Build-FrameShaders.ps1` to rebuild preview and compute bytecode after shader edits.
 
-Synthetic diagnostics do not open a camera/capture card or record a microphone:
+The card test requires live HDMI. The synthetic checks use generated video.
 
 - `XenoCapture.exe --card-test "<capture card name>" <folder> --motion-timing --fullscreen-ultra --recover-gaps` measures 12 seconds of live HDMI arrival timing, motion counts and fullscreen presentation on the highest-resolution display. It saves only aggregate counts and timings.
 - `XenoCapture.exe --recording-tests <folder>`: source-rate MP4 output, fractional rates, 1440p resize throughput, and GPU color and aspect-ratio checks. Add `--fullscreen` to compare recording with GPU and CPU resizing alongside synthetic 4K Ultra fullscreen playback.
@@ -118,6 +174,15 @@ Synthetic diagnostics do not open a camera/capture card or record a microphone:
 - `XenoCapture.exe --self-test <folder>`: complete encoding, audio, GPU, UI and lifecycle suite.
 - `XenoCapture.exe --window-capture-tests <folder>`: synthetic preview window, pixel checks, resizing, disconnect and source closure.
 - `XenoCapture.exe --framegen-tests <folder>`: pixel oracles, hardware/software paths, cadence and 2×/3×/4× UI checks.
+- Add `--pan-pixels` to check the two Adaptive 3× images against known motion, reject cuts and ambiguous patterns, and compare protected areas before and after processing. This diagnostic requires NVIDIA hardware flow and RTX Video. Run `--presentation-tests <folder> --benchmark-pan --adaptive-3x` to measure repeats and presentation intervals. Add `--fast-turns` for larger steps, `--restore-hud` for multiple protected areas, or `--dlss-pan --fixed-qhd` to include DLSS.
+- Run `XenoCapture.exe --framegen-tests <folder>` with one of `--dlssg-only`, `--rife-only` or `--extended-motion-only` in a fresh folder per test. The first two require compatible hardware and runtime files. The last exercises live mode changes with synthetic frames.
+- `XenoCapture.exe --upscaling-tests <folder>` checks scaling, DLSS and DLAA on supported GPUs.
+- Add `--smart-tests` to test render-size detection, recovery when native video returns, RTX input pixels and automatic HUD protection. For fullscreen timings, run `--presentation-tests <folder> --benchmark-pan` with `--smart-pan` or `--dlss-pan --fixed-qhd --adaptive-3x --auto-hud`.
+- Use `--double-sr` with the upscaling tests for two-pass and HUD pixel checks. Use `--dlss-timing` for repeated 1440p and 4K motion tests. Add `--serial-phases` to compare the original scheduling and `--check-pixels` for output hashes. Readback changes timing, so measure speed separately.
+- Use `--vfg-flow` with the frame generation tests to compare flow sizes on repeated pairs and verify restoration of the default.
+- Add `--temporal-only` for static and moving pixel measurements, `--effects-only` for RTX model output and strength checks, or `--sizes-only` for 1440p pre-scaling and 5K through 8K processing. Run each in a fresh folder.
+- `XenoCapture.exe --presentation-tests <folder> --benchmark-pan` measures 12 seconds of synthetic 1080p60 fullscreen motion after warmup. Add one of `--high-bitrate`, `--streaming`, `--dlss-pan` or `--vfg-2x`. Add `--secondary-display` to use the second monitor. Times measure submissions from Xeno. They exclude physical scanout and controller latency.
+- `XenoCapture.exe --theme-tests <folder>` checks the window controls, multi-monitor fullscreen transitions, minimize and restore, and shutdown from the fullscreen overlay.
 - `XenoCapture.exe --capped-game-soak <folder>`: automatic/forced 30 FPS pacing and 20 fullscreen round trips.
 - `XenoCapture.exe --rtx-video-tests <folder>`: model-versus-bicubic pixel comparison, RGB/NV12 range, 1440p/4K, fallback and combined generation.
 
