@@ -69,7 +69,7 @@ internal sealed unsafe partial class D3DPreview
             {
                 ClearPixelInputs();
                 CopyResource(secondInput!.Texture, first.Texture);
-                CheckVideoEffect(VideoEffectsApi.Instance.Value.Run(secondEffect, out int code), code);
+                CheckVideoEffect(VideoEffectsApi.Instance.Run(secondEffect, out int code), code);
                 secondRevision = VsrEvaluations;
                 SecondPassEvaluations++;
             }

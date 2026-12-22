@@ -37,6 +37,14 @@ Use the Phone volume slider below the preview to adjust the mirroring volume.
 Disconnect in Xeno Capture when finished, then turn off USB debugging on
 the phone if you no longer need it. Keep the android folder beside the app.
 
+OPTIONAL NVIDIA VIDEO EFFECTS
+On a compatible RTX PC, choose Install VFG beside the description
+under Output > Frame generation. Review the terms and confirm you
+are authorized. Select Download & install to get the 436 MB package
+directly from NVIDIA. Allow 1.2 GB of free space.
+Close setup to let the preview retry. Choose VFG or an extra RTX
+model. Use VFG setup in the same spot to verify the installed files.
+
 EXPERIMENTAL AI UPSCALING (preview only, off by default)
 The app starts with Preview upscaling > Standard · Fast scaling.
 Output > AI Video Super Resolution > enable the switch.

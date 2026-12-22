@@ -19,6 +19,13 @@ internal static class FrameGenerationDiagnostics
     public static async Task Run(string folder, bool soak = false)
     {
         Directory.CreateDirectory(folder);
+        if (Environment.GetCommandLineArgs().Contains("--vfx-setup-only"))
+        {
+            await CheckVfxSetup(folder);
+            await Task.Run(() => UpscalingDiagnostics.CheckEffects(Directory.CreateDirectory(Path.Combine(folder, "effects")).FullName));
+            await Task.Run(() => UpscalingDiagnostics.CheckDoubleSr(Directory.CreateDirectory(Path.Combine(folder, "double")).FullName));
+            return;
+        }
         if (Environment.GetCommandLineArgs().Contains("--pan-pixels"))
         {
             await Task.Run(() => CheckPanPixels(folder));
@@ -117,7 +124,81 @@ internal static class FrameGenerationDiagnostics
         File.WriteAllText(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(new { result = "PASS", models }));
     }
 
-    static void CheckVfg(string folder)
+    static async Task CheckVfxSetup(string folder)
+    {
+        // Offline only. Exercise the public layout without touching the user's install.
+        VfxRuntime.UseIsolatedTestFolder(folder);
+        VfxRuntime.VerifyBridge();
+        Require(VfxRuntime.Resolve() == null, "Use a public build without a bundled VFX runtime.");
+        await CheckDialog(false);
+        await CheckDialog(true);
+        try
+        {
+            using var invalid = new MemoryStream(new byte[64]);
+            await VfxInstaller.InstallVerifiedAsync(invalid, VfxRuntime.Root, CancellationToken.None);
+            throw new InvalidOperationException("Truncated package accepted.");
+        }
+        catch (InvalidDataException) { }
+        await using var package = File.OpenRead(Path.Combine(folder, VfxInstaller.Package));
+        using (var corrupt = new FileStream(Path.Combine(VfxRuntime.Root, "invalid.whl"), FileMode.CreateNew,
+            FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.DeleteOnClose))
+        {
+            corrupt.SetLength(package.Length);
+            try
+            {
+                await VfxInstaller.InstallVerifiedAsync(corrupt, VfxRuntime.Root, CancellationToken.None);
+                throw new InvalidOperationException("Incorrect package hash accepted.");
+            }
+            catch (InvalidDataException ex) when (ex.Message == "NVIDIA package verification failed.") { }
+        }
+        try
+        {
+            await VfxInstaller.InstallVerifiedAsync(package, VfxRuntime.Root, new CancellationToken(true));
+            throw new InvalidOperationException("Canceled install succeeded.");
+        }
+        catch (OperationCanceledException) { }
+        Require(!Directory.EnumerateFileSystemEntries(VfxRuntime.Root).Any(), "Failed install left staged files.");
+        await Task.Run(() => CheckVfg(folder, package));
+        string version = Path.Combine(VfxRuntime.Root, VfxInstaller.Version);
+        Require(VfxRuntime.Resolve() == VfxRuntime.Libraries(version), "Wrong installed runtime.");
+        Require(Directory.GetFiles(Path.Combine(version, VfxInstaller.Licenses)).Length == 5, "Missing license files.");
+        await CheckDialog(false, installed: true);
+
+        async Task CheckDialog(bool light, bool installed = false)
+        {
+            var dialog = new VfxSetupDialog(light) { ShowActivated = false };
+            dialog.Show();
+            try
+            {
+                var clock = Stopwatch.StartNew();
+                while (dialog.Status.Text.StartsWith("Checking", StringComparison.Ordinal))
+                {
+                    if (clock.ElapsedMilliseconds > 10000) throw new TimeoutException("Video Effects setup stalled.");
+                    await Task.Delay(20);
+                }
+                dialog.UpdateLayout();
+                Require(dialog.Verified == installed && dialog.Install.IsVisible != installed && !dialog.Install.IsEnabled &&
+                    (installed ? dialog.Status.Text.StartsWith("Verified") : dialog.Consent.IsChecked == false),
+                    "Unexpected setup state. " + dialog.Status.Text);
+                if (!installed)
+                {
+                    dialog.Consent.IsChecked = true;
+                    Require(dialog.Install.IsEnabled, "Consent did not enable the download.");
+                    dialog.Consent.IsChecked = false;
+                }
+                var image = new RenderTargetBitmap((int)Math.Ceiling(dialog.ActualWidth), (int)Math.Ceiling(dialog.ActualHeight),
+                    96, 96, PixelFormats.Pbgra32);
+                image.Render(dialog);
+                var png = new PngBitmapEncoder();
+                png.Frames.Add(BitmapFrame.Create(image));
+                using var output = File.Create(Path.Combine(folder, installed ? "installed.png" : light ? "light.png" : "dark.png"));
+                png.Save(output);
+            }
+            finally { dialog.Close(); }
+        }
+    }
+
+    static void CheckVfg(string folder, Stream? installPackage = null)
     {
         using var apartment = new Apartment();
         var report = new Dictionary<string, object>();
@@ -128,6 +209,18 @@ internal static class FrameGenerationDiagnostics
         last.Time = first.Time + 333333;
         Require(renderer.PrepareInterpolation(first) && renderer.PrepareInterpolation(last) && renderer.CanGenerateMidpoint,
             "Missing VFG pair.");
+        if (installPackage != null)
+        {
+            // Keep the renderer on its original thread across setup, like an active preview.
+            renderer.MotionQuality = MotionQuality.Medium;
+            renderer.RenderIntermediate(1, 2, 0, PreviewUpscaler.Standard);
+            Require(renderer.VfgFailure != null && renderer.VfgGenerated == 0, "Expected missing VFG runtime.");
+            VfxInstaller.InstallVerifiedAsync(installPackage, VfxRuntime.Root, CancellationToken.None).GetAwaiter().GetResult();
+            renderer.RetryVideoEffects();
+            renderer.RenderIntermediate(1, 2, 0, PreviewUpscaler.Standard);
+            Require(renderer.VfgGenerated == 1, renderer.VfgFailure ?? "Active renderer did not recover after setup.");
+            report["retryAfterInstall"] = "PASS";
+        }
         foreach (var quality in new[] { MotionQuality.Medium, MotionQuality.HighMedium, MotionQuality.HighLow, MotionQuality.MediumLow })
         {
             renderer.MotionQuality = quality;
@@ -138,14 +231,17 @@ internal static class FrameGenerationDiagnostics
                 string test = $"{quality}-{factor}";
                 File.WriteAllText(Path.Combine(folder, "stage.txt"), test);
                 var phases = new List<object>();
+                // Changing the model can start a fresh session and reset its counter.
+                long previousCount = 0;
                 for (int step = 1; step < factor; step++)
                 {
                     var timer = Stopwatch.StartNew();
                     var frame = renderer.RenderIntermediate(step, factor, 0, PreviewUpscaler.Standard);
                     var pixels = renderer.Readback();
                     double ms = timer.Elapsed.TotalMilliseconds;
-                    Require(renderer.VfgGenerated > 0 && frame.Kind == PresentationKind.Interpolated,
+                    Require(renderer.VfgGenerated > previousCount && frame.Kind == PresentationKind.Interpolated,
                         renderer.VfgFailure ?? "VFG inference inactive");
+                    previousCount = renderer.VfgGenerated;
                     using var reference = Pattern((int)Math.Round(24.0 * step / factor), 1920, 1080);
                     double error = Error(pixels, reference.Bytes, 1920, 1080);
                     double held = Math.Min(Error(pixels, first.Bytes, 1920, 1080), Error(pixels, last.Bytes, 1920, 1080));

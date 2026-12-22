@@ -1,0 +1,39 @@
+<Window x:Class="XenoCapture.UI.VfxSetupDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="NVIDIA setup" Width="486" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Loaded="CheckInstallation"
+        Background="{DynamicResource WindowBrush}" Foreground="{DynamicResource TextBrush}">
+  <StackPanel Margin="24">
+    <TextBlock Text="NVIDIA Video Effects" FontSize="20" FontWeight="SemiBold"/>
+    <TextBlock Margin="0,6,0,16" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"
+               Text="Enables NVIDIA frame generation (VFG) and additional super resolution models on compatible RTX GPUs."/>
+    <Border Padding="14" Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource LineBrush}"
+            BorderThickness="1" CornerRadius="12">
+      <StackPanel>
+        <TextBlock Text="Video Effects 1.3.0  ·  Windows x64" FontWeight="SemiBold"/>
+        <TextBlock x:Name="Status" Margin="0,6,0,0" Text="Checking installation…" TextWrapping="Wrap"
+                   Foreground="{DynamicResource Accent}" AutomationProperties.LiveSetting="Polite"/>
+        <ProgressBar x:Name="Transfer" Visibility="Collapsed" Height="6" Margin="0,12,0,2"
+                     Background="{DynamicResource TrackBrush}" Foreground="{DynamicResource Accent}"
+                     AutomationProperties.Name="NVIDIA package download"/>
+      </StackPanel>
+    </Border>
+    <StackPanel x:Name="Offer" Visibility="Collapsed">
+      <TextBlock Margin="0,14,0,0" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"
+                 Text="Xeno downloads NVIDIA’s nvidia-vfx 0.2.0.0 package directly from pypi.nvidia.com for this Windows account. Allow 1.2 GB of free space during setup."/>
+      <WrapPanel Margin="0,10,0,0">
+        <Button Content="Software license" Click="OpenSoftwareTerms"/>
+        <Button Content="AI product terms" Click="OpenProductTerms" Margin="6,0"/>
+        <Button Content="Model license" Click="OpenModelTerms"/>
+      </WrapPanel>
+      <CheckBox x:Name="Consent" Margin="0,14,0,0" Content="I accept NVIDIA’s terms and have permission to use this package."/>
+    </StackPanel>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0">
+      <Button x:Name="CloseAction" IsCancel="True" Content="Close"/>
+      <Button x:Name="Install" Content="Download &amp; install · 436 MB" Style="{StaticResource PrimaryButton}"
+              IsEnabled="{Binding IsChecked, ElementName=Consent}" Visibility="{Binding Visibility, ElementName=Offer}"
+              Click="StartInstall" Margin="8,0,0,0"/>
+    </StackPanel>
+  </StackPanel>
+</Window>

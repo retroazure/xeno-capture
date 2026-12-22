@@ -18,12 +18,35 @@ float3 decodeVideo(float y, float2 uv, bool fullRange, bool bt601) {
  float blue=bt601?1.772:1.8556;
  return float3(y+k.x*cc.y*gain,y-(k.y*cc.x+k.z*cc.y)*gain,y+blue*cc.x*gain);
 }
-float3 color(float2 uv, bool nv12, float2 detailUv) {
- float3 c=image.Sample(linearClamp,detailUv).rgb;
+// NV12 shares one color sample between two rows. Match their weights to
+// the full-resolution luma edge instead of blending across a text stroke.
+// Retain linear sampling along X, as in 4:2:2, and on smooth gradients.
+float2 videoChroma(Texture2D yPlane, Texture2D uvPlane, float2 uv, float y) {
+ uint width, rows;
+ uvPlane.GetDimensions(width, rows);
+ float row = uv.y * rows - .5;
+ float2 top = float2(uv.x, (floor(row) + .5) / rows);
+ float2 bottom = top + float2(0, 1.0 / rows);
+ float2 a = uvPlane.SampleLevel(linearClamp, top, 0).rg;
+ float2 b = uvPlane.SampleLevel(linearClamp, bottom, 0).rg;
+ float ya = yPlane.SampleLevel(linearClamp, top, 0).r;
+ float yb = yPlane.SampleLevel(linearClamp, bottom, 0).r;
+ float dy = yb - ya;
+ float phase = frac(row);
+ float2 span = abs(a - b);
+ float colorEdge = smoothstep(.025, .11, max(span.x, span.y));
+ float weight = saturate((y - ya) * sign(dy) / max(abs(dy), .001));
+ // Bound the weight, not the output color. No channel can overshoot
+ // either captured neighbor, even across a clipped highlight.
+ float base = lerp(phase, smoothstep(0, 1, phase), .55 * colorEdge);
+ return lerp(a, b, lerp(base, weight, colorEdge * smoothstep(.05, .18, abs(dy))));
+}
+// Auxiliary sharpening and smoothing taps only need the local average.
+float3 color(float2 uv, bool nv12) {
+ float3 c=image.Sample(linearClamp,uv).rgb;
  if(nv12) c=decodeVideo(c.r,chroma.Sample(linearClamp,uv).rg,flags.x>=.5,flags.y>.5);
  return saturate(c);
 }
-float3 color(float2 uv, bool nv12) { return color(uv, nv12, uv); }
 float luma(float3 rgb) { return dot(rgb, float3(.2126,.7152,.0722)); }
 float edgeLuma(float2 uv, bool nv12) {
  float3 sampleColor=image.Sample(linearClamp,uv).rgb;
@@ -108,8 +131,10 @@ float3 nativeColor(float2 uv, bool nv12) {
  float2 detailUv = uv;
  [branch] if (aiFootprint.w > 1.005)
   detailUv = coverageSamplePosition(uv, aiFootprint.ww);
- // NV12 chroma has its own lower-resolution sample grid.
- return color(uv, nv12, detailUv);
+ float3 c = image.SampleLevel(linearClamp, detailUv, 0).rgb;
+ [branch] if (nv12)
+  c = decodeVideo(c.r, videoChroma(image, chroma, uv, c.r), flags.x >= .5, flags.y > .5);
+ return saturate(c);
 }
 float3 filterPreview(float2 uv, bool nv12) {
  float3 c=nativeColor(uv,nv12);
@@ -183,7 +208,7 @@ float4 Restore(float4 pos:SV_POSITION,float2 uv:TEXCOORD):SV_TARGET {
  [branch] if (weight > 0) {
   float3 raw = unfiltered.SampleLevel(linearClamp,uv,0).rgb;
   if (sourceFormat & 1u)
-   raw = decodeVideo(raw.r,unfilteredChroma.SampleLevel(linearClamp,uv,0).rg,(sourceFormat & 2u)!=0,(sourceFormat & 4u)!=0);
+   raw = decodeVideo(raw.r,videoChroma(unfiltered,unfilteredChroma,uv,raw.r),(sourceFormat & 2u)!=0,(sourceFormat & 4u)!=0);
   processed.rgb = lerp(processed.rgb, saturate(raw), weight);
  }
  return processed;

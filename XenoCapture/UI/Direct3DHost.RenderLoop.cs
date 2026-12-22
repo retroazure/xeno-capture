@@ -135,6 +135,12 @@ internal sealed partial class Direct3DHost
                 }
                 if (!EnsureRenderer(requested, capture)) continue;
 
+                if (host.retryVfx)
+                {
+                    host.retryVfx = false;
+                    Renderer.RetryVideoEffects();
+                    ClearSourceHistory();
+                }
                 Renderer.LoadVideoEffectsInBackground = true;
                 Renderer.AiVideo = host.AiVideo;
                 PublishAiStatus();

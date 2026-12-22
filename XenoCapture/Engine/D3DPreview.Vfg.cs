@@ -1,8 +1,7 @@
 using System;
 using System.IO;
-using System.Linq;
-using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace XenoCapture.Engine;
@@ -17,7 +16,11 @@ internal sealed unsafe partial class D3DPreview
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         internal delegate int Render(nint session, nint a, nint b, nint output, int previous, int mode,
             int step, int multiplier, long revision, out int status);
-        internal static readonly Lazy<VfgApi> Instance = new(() => new());
+        // A missing runtime can be installed while Xeno is open. Cache successes only.
+        static VfgApi? instance;
+        static object? sync;
+        internal static VfgApi Instance => LazyInitializer.EnsureInitialized(ref instance, ref sync, static () => new VfgApi());
+        internal readonly string Directory;
         internal readonly nint Cuda, Image, Effects;
         internal readonly Create Start;
         internal readonly Render Generate;
@@ -26,22 +29,13 @@ internal sealed unsafe partial class D3DPreview
 
         VfgApi()
         {
-            var assembly = typeof(VfgApi).Assembly;
-            var hash = assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
-                .FirstOrDefault(a => a.Key == "XenoVfgBridgeSha256")?.Value
-                ?? throw new InvalidDataException("This build does not include NVIDIA VFG.");
-            nint Load(string name, string expected, long maximum = 64 * 1024 * 1024)
-            {
-                string path = Path.Combine(AppContext.BaseDirectory, "gpu", "vfg", name);
-                using var checkedFile = GpuSdk.OpenVerifiedDll(path, expected, maximum);
-                return NativeLibrary.Load(path, assembly, DllImportSearchPath.System32);
-            }
-            Cuda = Load("cudart64_12.dll", "663B5FE65AA6C654B8B085A879F49DEB19F2CB033B8F2FF8DFFD06CDEFE0D1DB");
-            Image = Load("NVCVImage.dll", "689A64586C804468127647B7ED24ACC36A9A9780502FFE95AD11AA4FE3286A39");
-            Load("nvngxruntime.dll", "D2DBD1993000A2EED2C7AD8CD417FFC738EA180003DAACF190E737121869D637");
-            Effects = Load("NVVideoEffects.dll", "C6B042FC57BDB6BEA88C9C52CB951582377D3F1643ACF52A52D197195A1EA8F4");
-            Load("nvVFXVideoFrameGeneration.dll", "270CF4FFF9329908F9770D306CB51B910EE04323AF5520CD02A98A2E22ABA795", 207321712);
-            nint bridge = Bridge = Load("XenoVfgBridge.dll", hash);
+            Directory = VfxRuntime.Resolve() ?? throw new RtxVideoUnavailableException("VFG requires NVIDIA Video Effects");
+            nint bridge = Bridge = VfxRuntime.LoadBridge();
+            Cuda = VfxRuntime.Load(Directory, "cudart64_12.dll");
+            Image = VfxRuntime.Load(Directory, "NVCVImage.dll");
+            VfxRuntime.Load(Directory, "nvngxruntime.dll");
+            Effects = VfxRuntime.Load(Directory, "NVVideoEffects.dll");
+            VfxRuntime.Load(Directory, "nvVFXVideoFrameGeneration.dll");
             T Function<T>(string name) where T : Delegate =>
                 Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(bridge, name));
             Start = Function<Create>("XenoVfgCreate");
@@ -59,6 +53,13 @@ internal sealed unsafe partial class D3DPreview
     internal bool UseVfg { get; set; }
     internal long VfgGenerated { get; private set; }
     internal string? VfgFailure { get; private set; }
+
+    internal void RetryVideoEffects()
+    {
+        if (VfgFailure != null) ReleaseVfg();
+        if (rtxDisabled) ClearRtxVideoFailure();
+        if (secondFailure != null) ReleaseSecondPass();
+    }
 
     static int VfgModel(MotionQuality quality, int step, int multiplier) =>
         MotionQualityPolicy.ForPhase(quality, step, multiplier) switch
@@ -90,14 +91,14 @@ internal sealed unsafe partial class D3DPreview
     {
         using var owner = new Com(retained);
         using var apartment = new Apartment();
-        var api = VfgApi.Instance.Value;
+        var api = VfgApi.Instance;
         CheckVfg(api.Start(owner.P, api.Cuda, api.Image, api.Effects, w, h, mask, out var session, out var code), code);
         return session;
     }
 
     void RunVfg(int model, int step, int multiplier)
     {
-        void Generate() => CheckVfg(VfgApi.Instance.Value.Generate(vfgSession, vfgInputs[0]!.Texture.P,
+        void Generate() => CheckVfg(VfgApi.Instance.Generate(vfgSession, vfgInputs[0]!.Texture.P,
             vfgInputs[1]!.Texture.P, vfgEstimate!.Texture.P, framePrevious, model, step, multiplier,
             InterpolationPairRevision, out var code), code);
         if (model != 1) { Generate(); return; }
@@ -180,11 +181,11 @@ internal sealed unsafe partial class D3DPreview
             loadingVfg = null;
             _ = pending.ContinueWith(static task =>
             {
-                if (task.IsCompletedSuccessfully) VfgApi.Instance.Value.Destroy(task.Result);
+                if (task.IsCompletedSuccessfully) VfgApi.Instance.Destroy(task.Result);
                 else _ = task.Exception;
             }, TaskScheduler.Default);
         }
-        if (vfgSession != 0) VfgApi.Instance.Value.Destroy(vfgSession);
+        if (vfgSession != 0) VfgApi.Instance.Destroy(vfgSession);
         vfgSession = 0;
         for (int i = 0; i < 2; i++)
         {

@@ -96,6 +96,19 @@ public partial class MainWindow
 
     void FrameGenerationChanged(object sender, SelectionChangedEventArgs e) => ApplyFrameGeneration();
 
+    void OpenVfxSetup(object sender, RoutedEventArgs e)
+    {
+        var dialog = new VfxSetupDialog(lightTheme) { Owner = this };
+        dialog.ShowDialog();
+        if (closing) return;
+        UpdateVfgSetupButton();
+        if (!dialog.Verified) return;
+        embeddedPreview.RequestVfxRetry();
+        fullscreenPreview?.RequestVfxRetry();
+    }
+
+    void UpdateVfgSetupButton() => VfgSetupButton.Content = VfxRuntime.HasPackage ? "VFG setup" : "Install VFG";
+
     MotionQuality SelectedMotionQuality => MotionQualityChoice?.SelectedIndex is >= 0 and <= (int)MotionQuality.MediumLow
         ? (MotionQuality)MotionQualityChoice.SelectedIndex : MotionQuality.Auto;
 

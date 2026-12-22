@@ -278,8 +278,14 @@
                     <ComboBoxItem Content="VFG Auto · Match display"
                                   ToolTip="Choose up to 8× from the display and source rates. Reduce the multiplier if the GPU falls behind."/>
                   </ComboBox>
-                  <TextBlock x:Name="FrameGenerationHint" Text="Off · lowest preview delay" Foreground="{DynamicResource Muted}"
-                             FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                  <DockPanel Margin="0,6,0,0">
+                    <Button x:Name="VfgSetupButton" DockPanel.Dock="Right" Content="Install VFG" Click="OpenVfxSetup"
+                            Foreground="{DynamicResource Accent}" Background="{DynamicResource AccentSoft}"
+                            Padding="10,4" MinHeight="26" FontSize="11" Margin="6,0,0,0" VerticalAlignment="Center"
+                            ToolTip="Download or verify NVIDIA Video Effects for VFG and additional super resolution models."/>
+                    <TextBlock x:Name="FrameGenerationHint" Text="Off · lowest preview delay" Foreground="{DynamicResource Muted}"
+                               VerticalAlignment="Center" FontSize="11" TextWrapping="Wrap"/>
+                  </DockPanel>
                   <CheckBox x:Name="DlssLite" Content="DLSS performance mode" Visibility="Collapsed"
                             Margin="0,9,0,0" Checked="GenerationCostChanged" Unchecked="GenerationCostChanged"
                             ToolTip="Requests NVIDIA's lighter candidate blending for generated frames. May reduce image quality."/>

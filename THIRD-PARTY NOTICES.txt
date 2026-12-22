@@ -5,11 +5,16 @@ SDK 310.9.16, https://github.com/NVIDIA/DLSS/tree/9981c6350dc58c0ce21f024fd65e31
 See gpu/NVIDIA_DLSS_LICENSE.txt for the NVIDIA terms.
 
 NVIDIA Video Effects SDK 1.3.0 (optional local NVIDIA VFG and Super Resolution)
-Copyright NVIDIA Corporation. The gpu/vfg folder contains NVVideoEffects.dll,
+Copyright NVIDIA Corporation. Public builds include only XenoVfgBridge.dll
+in gpu/vfg. Optional setup downloads NVIDIA's nvidia-vfx 0.2.0.0 package
+from https://pypi.nvidia.com/nvidia-vfx/ to the user's local app data.
+The installed nvvfx/libs directory contains NVVideoEffects.dll,
 nvVFXVideoFrameGeneration.dll, nvVFXVideoSuperRes.dll, nvngx_vsr.dll (1.8.3.0),
 NVCVImage.dll, nvngxruntime.dll and cudart64_12.dll.
 See the NVIDIA software license, product-specific terms, open model license,
-THIRD_PARTY.md and ThirdPartyLicenses_VFX_SDK.txt supplied in that folder.
+THIRD_PARTY.md and ThirdPartyLicenses_VFX_SDK.txt under
+nvidia_vfx-0.2.0.0.dist-info/licenses/packaging in the installed package.
+Local developer builds may instead include the runtime and notices in gpu/vfg.
 https://docs.nvidia.com/maxine/vfx/latest/Filters/VideoFrameGeneration.html
 https://docs.nvidia.com/maxine/vfx/latest/Filters/VideoSuperResolution.html
 

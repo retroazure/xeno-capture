@@ -20,6 +20,16 @@ internal static class UpscalingDiagnostics
     public static async Task Run(string folder)
     {
         Directory.CreateDirectory(folder);
+        if (Environment.GetCommandLineArgs().Contains("--nv12-detail"))
+        {
+            var detail = await Task.Run(() =>
+            {
+                using var apartment = new Apartment();
+                return new { color = CheckNv12Detail(folder), coverage = CheckFullscreenPixelCoverage(), result = "PASS" };
+            });
+            await File.WriteAllTextAsync(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(detail));
+            return;
+        }
         if (Environment.GetCommandLineArgs().Contains("--smart-tests"))
         {
             await Task.Run(() => CheckSmartPreview(folder));
@@ -147,6 +157,7 @@ internal static class UpscalingDiagnostics
         }
         checks["standardFullscreenDetail"] = CheckFullscreenDetail();
         checks["fullscreenPixelCoverage"] = CheckFullscreenPixelCoverage();
+        checks["nv12ColorDetail"] = CheckNv12Detail(folder);
         Mark("NV12 color and range");
         using (var renderer = new D3DPreview(0, 640, 480))
         using (var frame = new Packet(320 * 240 * 3 / 2, false, 320, 240, PixelLayout.Nv12))
@@ -308,7 +319,7 @@ internal static class UpscalingDiagnostics
         return packet;
     }
 
-    static void CheckDoubleSr(string folder)
+    internal static void CheckDoubleSr(string folder)
     {
         using var apartment = new Apartment();
         using var renderer = new D3DPreview(0, 1280, 720) { DisableFrameBudgetForDiagnostics = true };
@@ -431,7 +442,7 @@ internal static class UpscalingDiagnostics
         File.WriteAllText(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(new { result = "PASS", sizes }));
     }
 
-    static void CheckEffects(string folder)
+    internal static void CheckEffects(string folder)
     {
         using var apartment = new Apartment();
         using var renderer = new D3DPreview(0, 1920, 1080);
@@ -693,6 +704,68 @@ internal static class UpscalingDiagnostics
             source.Bytes.AsSpan(0, source.Length).CopyTo(copy.Bytes);
             return copy;
         }
+    }
+
+    static object CheckNv12Detail(string folder)
+    {
+        // Start with one chroma pair per row (4:2:2), as in YUY2. Average
+        // adjacent rows to make NV12. The right half offsets edges by one row.
+        const int w = 192, h = 108;
+        using var source = new Packet(w * h * 3 / 2, false, w, h, PixelLayout.Nv12) { FullRange = true };
+        using var reference = new Packet(w * h * 4, false, w, h);
+        for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+        {
+            int i = y * w + x;
+            int sign = Band(x, y);
+            int luma = 128 + sign * 44;
+            int u = -sign * 36, v = sign * 18;
+            source.Bytes[i] = (byte)luma;
+            if (((y | x) & 1) == 0)
+            {
+                int uv = w * h + (y / 2) * w + x;
+                int sum = sign + Band(x, y + 1);
+                source.Bytes[uv] = (byte)(128 - sum * 18);
+                source.Bytes[uv + 1] = (byte)(128 + sum * 9);
+            }
+            reference.Bytes[4 * i] = (byte)Math.Round(luma + 1.8556 * u);
+            reference.Bytes[4 * i + 1] = (byte)Math.Round(luma - .187324 * u - .468124 * v);
+            reference.Bytes[4 * i + 2] = (byte)Math.Round(luma + 1.5748 * v);
+            reference.Bytes[4 * i + 3] = 255;
+        }
+        static int Band(int x, int y) => ((y + (x < w / 2 ? 0 : 1)) / 4 & 1) == 0 ? 1 : -1;
+
+        var samples = new List<object>();
+        foreach (int height in new[] { h, 144, 216 })
+        {
+            int width = height * 16 / 9;
+            using var gpu = new D3DPreview(0, width, height) { RetainFullscreenOutput = true };
+            gpu.Draw(reference, 0);
+            var target = gpu.Readback();
+            gpu.Draw(source, 0);
+            var actual = gpu.Readback();
+            if (height == 216)
+            {
+                SavePng(Path.Combine(folder, "nv12-detail.png"), actual, width, height);
+                SavePng(Path.Combine(folder, "422-reference.png"), target, width, height);
+            }
+            double Error(int x)
+            {
+                long sum = 0;
+                for (int y = 0; y < height; y++)
+                for (int channel = 0; channel < 3; channel++)
+                {
+                    int i = 4 * (y * width + x) + channel;
+                    sum += Math.Abs(target[i] - actual[i]);
+                }
+                return sum / (height * 3.0);
+            }
+            double aligned = Error(width / 4), offset = Error(3 * width / 4);
+            Require(aligned < 2 && offset < 3,
+                $"NV12 color edges softened at {height} rows (aligned {aligned:F2}, offset {offset:F2}).");
+            samples.Add(new { scale = height / (double)h, aligned, offset });
+        }
+        return samples;
     }
 
     static object CheckFullscreenDetail()

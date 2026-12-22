@@ -56,6 +56,7 @@ public partial class MainWindow : Window
             choice.SelectedIndex = 0;
         }
         VersionLabel.Text = "v" + typeof(MainWindow).Assembly.GetName().Version?.ToString(3);
+        UpdateVfgSetupButton();
         ApplyTheme(false);
         if (discoverHardware) LoadSettings();
         RefreshFullscreenDisplays();

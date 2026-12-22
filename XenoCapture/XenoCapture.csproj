@@ -56,14 +56,24 @@
              CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
   <ItemGroup Condition="Exists('Native/bin/vfg/XenoVfgBridge.dll')">
+    <Content Include="Native\bin\vfg\XenoVfgBridge.dll" Link="gpu\vfg\XenoVfgBridge.dll"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(BundleLocalVfx)' == 'true' and Exists('Native/bin/vfg/XenoVfgBridge.dll')">
     <Content Include="Native\bin\vfg\nvngx_vsr.dll;Native\bin\vfg\nvVFXVideoSuperRes.dll"
              Condition="Exists('Native/bin/vfg/nvVFXVideoSuperRes.dll')"
              Link="gpu\vfg\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
-    <Content Include="Native\bin\vfg\XenoVfgBridge.dll;Native\bin\vfg\cudart64_12.dll;Native\bin\vfg\NVCVImage.dll;Native\bin\vfg\nvngxruntime.dll;Native\bin\vfg\NVVideoEffects.dll;Native\bin\vfg\nvVFXVideoFrameGeneration.dll;Native\bin\vfg\*.pdf;Native\bin\vfg\THIRD_PARTY.md;Native\bin\vfg\ThirdPartyLicenses_VFX_SDK.txt"
+    <Content Include="Native\bin\vfg\cudart64_12.dll;Native\bin\vfg\NVCVImage.dll;Native\bin\vfg\nvngxruntime.dll;Native\bin\vfg\NVVideoEffects.dll;Native\bin\vfg\nvVFXVideoFrameGeneration.dll;Native\bin\vfg\*.pdf;Native\bin\vfg\THIRD_PARTY.md;Native\bin\vfg\ThirdPartyLicenses_VFX_SDK.txt"
              Link="gpu\vfg\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
+  <Target Name="CheckPublicVfxFiles" AfterTargets="Publish" Condition="'$(BundleLocalVfx)' != 'true'">
+    <ItemGroup>
+      <UnexpectedVfx Include="$(PublishDir)gpu\vfg\**\*" Exclude="$(PublishDir)gpu\vfg\XenoVfgBridge.dll" />
+    </ItemGroup>
+    <Error Condition="'@(UnexpectedVfx)' != ''" Text="The publish directory contains local NVIDIA Video Effects files. Publish into a clean directory." />
+  </Target>
   <Target Name="EmbedVfgBridgeHash" BeforeTargets="GetAssemblyAttributes" Condition="Exists('Native/bin/vfg/XenoVfgBridge.dll')">
     <GetFileHash Files="$(MSBuildProjectDirectory)/Native/bin/vfg/XenoVfgBridge.dll" Algorithm="SHA256">
       <Output TaskParameter="Hash" PropertyName="XenoVfgBridgeSha256" />

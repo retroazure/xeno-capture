@@ -1,6 +1,6 @@
 using System;
-using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace XenoCapture.Engine;
@@ -14,22 +14,17 @@ internal sealed unsafe partial class D3DPreview
             nint source, nint output, uint quality, out nint session, out int status);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         internal delegate int Render(nint session, out int status);
-        internal static readonly Lazy<VideoEffectsApi> Instance = new(() => new());
+        static VideoEffectsApi? instance;
+        static object? sync;
+        internal static VideoEffectsApi Instance => LazyInitializer.EnsureInitialized(ref instance, ref sync, static () => new VideoEffectsApi());
         internal readonly Create Start;
         internal readonly Render Run;
 
         VideoEffectsApi()
         {
-            var api = VfgApi.Instance.Value;
-            string directory = Path.Combine(AppContext.BaseDirectory, "gpu", "vfg");
-            void Load(string name, string hash)
-            {
-                string path = Path.Combine(directory, name);
-                using var file = GpuSdk.OpenVerifiedDll(path, hash);
-                NativeLibrary.Load(path, typeof(VideoEffectsApi).Assembly, DllImportSearchPath.System32);
-            }
-            Load("nvngx_vsr.dll", "0CC98643A76C05CA6D73EC81A898D545B18E5C080667D72854A1BFAEBD56E1ED");
-            Load("nvVFXVideoSuperRes.dll", "93601175949D0F5B5C033D6C9E58CA465A45EF1DD961EAEA34D4FFB979F72850");
+            var api = VfgApi.Instance;
+            VfxRuntime.Load(api.Directory, "nvngx_vsr.dll");
+            VfxRuntime.Load(api.Directory, "nvVFXVideoSuperRes.dll");
             Start = Marshal.GetDelegateForFunctionPointer<Create>(NativeLibrary.GetExport(api.Bridge, "XenoSrCreate"));
             Run = Marshal.GetDelegateForFunctionPointer<Render>(NativeLibrary.GetExport(api.Bridge, "XenoSrRender"));
         }
@@ -51,8 +46,8 @@ internal sealed unsafe partial class D3DPreview
         using var source = new Com(input);
         using var target = new Com(output);
         using var apartment = new Apartment();
-        var api = VideoEffectsApi.Instance.Value;
-        var common = VfgApi.Instance.Value;
+        var api = VideoEffectsApi.Instance;
+        var common = VfgApi.Instance;
         CheckVideoEffect(api.Start(owner.P, common.Cuda, common.Image, common.Effects, source.P,
             target.P, quality, out var session, out int code), code);
         return session;
@@ -112,11 +107,11 @@ internal sealed unsafe partial class D3DPreview
             loading = null;
             _ = pending.ContinueWith(static task =>
             {
-                if (task.IsCompletedSuccessfully) VfgApi.Instance.Value.Destroy(task.Result);
+                if (task.IsCompletedSuccessfully) VfgApi.Instance.Destroy(task.Result);
                 else _ = task.Exception;
             }, TaskScheduler.Default);
         }
-        if (handle != 0) VfgApi.Instance.Value.Destroy(handle);
+        if (handle != 0) VfgApi.Instance.Destroy(handle);
         handle = 0;
     }
 
@@ -124,6 +119,6 @@ internal sealed unsafe partial class D3DPreview
     {
         CopyToRgb(source, rtxRgb!);
         ClearPixelInputs();
-        CheckVideoEffect(VideoEffectsApi.Instance.Value.Run(videoEffect, out int code), code);
+        CheckVideoEffect(VideoEffectsApi.Instance.Run(videoEffect, out int code), code);
     }
 }
