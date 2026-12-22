@@ -72,6 +72,24 @@ internal static class UpscalingDiagnostics
         var checks = new Dictionary<string, object>();
         void Mark(string text) => File.WriteAllText(Path.Combine(folder, "stage.txt"), text);
         using var scene = Scene();
+        using (var probe = new D3DPreview(0, 64, 64))
+        {
+            void Reject(int bytes, int width, int height, PixelLayout layout)
+            {
+                using var invalid = new Packet(bytes, false, width, height, layout);
+                try { probe.Draw(invalid, 0); }
+                catch (ArgumentException) { return; }
+                throw new InvalidOperationException("GPU accepted an invalid video buffer.");
+            }
+            Reject(63, 4, 4, PixelLayout.Bgr32);
+            Reject(23, 4, 4, PixelLayout.Nv12);
+            Reject(24, 3, 4, PixelLayout.Nv12);
+            Reject(64, 4, 4, (PixelLayout)255);
+            using var valid = new Packet(24, false, 4, 4, PixelLayout.Nv12);
+            valid.Bytes.AsSpan(0, valid.Length).Fill(128);
+            probe.Draw(valid, 0);
+            checks["invalidFrameRejection"] = "pass";
+        }
         Mark("DLSS evaluation, temporal inputs, DLAA and fallback");
         checks["dlss"] = CheckDlss(folder);
         foreach (int height in new[] { 1440, 2160 })
@@ -929,6 +947,12 @@ internal static class UpscalingDiagnostics
                 "Multiple protected areas were not restored.");
             main.DiagnosticApplySettingsJson(legacy);
             main.AiModel.SelectedIndex = (int)VideoModel.Streaming;
+            main.AiVideoToggle.IsChecked = true;
+            main.RtxGroup.IsExpanded = true;
+            main.UpdateLayout();
+            Require(main.RtxGroup.IsVisible && main.AiPrescale.IsVisible && main.SecondResolution.IsVisible,
+                "RTX tuning is inaccessible for the streaming model.");
+            main.AiVideoToggle.IsChecked = false;
             main.SecondResolution.SelectedIndex = 2;
             main.SecondModel.SelectedIndex = 5;
             main.HudArea.SelectedIndex = 4;
@@ -963,9 +987,15 @@ internal static class UpscalingDiagnostics
                 main.DlaaTarget.SelectedIndex == 0, "DLAA resolution did not default to Native.");
             main.DlaaTarget.SelectedIndex = 3;
             main.DiagnosticSelectUpscaler(PreviewUpscaler.Dlss);
+            main.ModelGroup.IsExpanded = true;
+            main.UpdateLayout();
+            Require(main.DlssTarget.IsVisible && main.DlssModel.IsVisible && main.DlssPrescale.IsVisible,
+                "DLSS target or model options are inaccessible.");
             main.DlssTarget.SelectedIndex = 2;
             main.DlssPrescale.SelectedValue = 73;
             main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Vfg2x);
+            main.MotionGroup.IsExpanded = true;
+            main.UpdateLayout();
             main.ReduceFlicker.IsChecked = true;
             main.RepairBorders.IsChecked = true;
             var targets = main.DiagnosticSettingsJson;

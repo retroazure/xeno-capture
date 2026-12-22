@@ -10,6 +10,8 @@ internal static class RenderPerformanceDiagnostics
     public static Dictionary<string, object> Run()
     {
         using var apartment = new Apartment();
+        if (Array.IndexOf(Environment.GetCommandLineArgs(), "--compare-frames") >= 0)
+            return new() { ["comparisons"] = CompareFrames(), ["result"] = "PASS" };
         if (Array.IndexOf(Environment.GetCommandLineArgs(), "--ai-fit-benchmark") >= 0)
             return new() { ["cases"] = CompareAiReduction(), ["result"] = "PASS" };
 
@@ -70,6 +72,57 @@ internal static class RenderPerformanceDiagnostics
             ["batchTimingIncludesFinalGpuReadback"] = true, ["measuresMonitorPresentation"] = false,
             ["captureHardware"] = "not exercised", ["result"] = "PASS" };
     }
+    static object CompareFrames()
+    {
+        var samples = new List<object>();
+        foreach (var layout in new[] { PixelLayout.Nv12, PixelLayout.Bgr32 })
+        foreach (int height in new[] { 1080, 2160 })
+        {
+            int width = height * 16 / 9;
+            using var a = Pattern(width, height, layout);
+            using var b = Pattern(width, height, layout);
+            a.Bytes.AsSpan(0, a.Length).CopyTo(b.Bytes);
+            int stride = width * (layout == PixelLayout.Nv12 ? 1 : 4);
+            foreach (var scene in new[] { "pan", "letterbox", "last byte", "identical" })
+            {
+                int start = scene switch
+                {
+                    "pan" => 0,
+                    "letterbox" => height / 5 * stride,
+                    "last byte" => a.Length - 1,
+                    _ => a.Length
+                };
+                for (int i = start; i < a.Length; i += 29) b.Bytes[i] ^= 1;
+                bool equal = start == a.Length;
+                double Time(bool probe)
+                {
+                    int count = 0;
+                    var clock = Stopwatch.StartNew();
+                    do
+                    {
+                        bool same = probe ? a.IsExactVideoRepeatOf(b)
+                            : a.Bytes.AsSpan(0, a.Length).SequenceEqual(b.Bytes.AsSpan(0, b.Length));
+                        if (same != equal) throw new InvalidOperationException("Incorrect frame comparison.");
+                        count++;
+                    } while (clock.ElapsedMilliseconds < 40);
+                    return clock.Elapsed.TotalMicroseconds / count;
+                }
+                double[] linear = new double[5], checkedFrames = new double[5];
+                for (int i = 0; i < linear.Length; i++)
+                {
+                    if (i % 2 == 0) linear[i] = Time(false);
+                    checkedFrames[i] = Time(true);
+                    if (i % 2 != 0) linear[i] = Time(false);
+                }
+                Array.Sort(linear);
+                Array.Sort(checkedFrames);
+                samples.Add(new { format = layout.ToString(), height, scene, linearUs = linear[2], packetUs = checkedFrames[2] });
+                a.Bytes.AsSpan(0, a.Length).CopyTo(b.Bytes);
+            }
+        }
+        return samples;
+    }
+
     static object MeasureFullscreenEnlargement()
     {
         using var source = Pattern(1920, 1080, PixelLayout.Nv12);

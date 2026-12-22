@@ -71,6 +71,7 @@ public partial class MainWindow
         {
             RestorePreviewAfterPhone();
             embeddedPreview = NewPreview(); VideoHost.Child = embeddedPreview;
+            UpdatePlaybackStatus();
         }
         EmptyState.Visibility = Visibility.Visible; DemoBadge.Visibility = Visibility.Collapsed;
         SignalTitle.Text = "Preview"; SignalDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "IdleBrush"); PreviewFormat.Text = "Waiting for a signal";
@@ -146,7 +147,7 @@ public partial class MainWindow
     async void OnClosing(object? sender, CancelEventArgs e)
     {
         if (mayClose) return; e.Cancel = true; if (closing) return;
-        closing = true; sessions.Close(); ++modeRequest; IsEnabled = false; SaveSettings();
+        closing = true; sessions.Close(); ++modeRequest; IsEnabled = false; FlushSettings();
         if (discoverHardware) _ = interfaceSounds.SilenceAsync();
         await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.Background);
         try { await Disconnect(); }

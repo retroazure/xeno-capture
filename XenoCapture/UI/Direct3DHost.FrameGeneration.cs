@@ -23,6 +23,8 @@ internal sealed partial class Direct3DHost
         int interpolationStep;
         bool smoothHalfRate;
         bool extraSmoothPhase;
+        (string Content, int Rate, int Limit, long Period, string Detail) statusKey;
+        string? statusText;
 
         bool MonitorRate(int factor, long period) =>
             factor > 4 || (factor == 4 && HighRateCadence.Eligible(period)) ||
@@ -280,7 +282,6 @@ internal sealed partial class Direct3DHost
                 && FrameGenerationPolicy.PromoteSmoothPair(packet.Duration, contentFramePeriod, span);
             string content = smoothHalfRate ? "Smooth · " : duplicates == DuplicateMode.HalfRate &&
                 FrameGenerationPolicy.Is60Hz(packet.Duration) ? "30 FPS game · " : "";
-            string limit = limitedMultiplier != 0 ? $"{selectedMultiplier}× limited by presentation · " : "";
             string detail = Renderer.FrameGenerationDetail;
             if (Renderer.UseVfg)
                 detail = Renderer.VfgFailure != null ? $"{Renderer.VfgFailure} · {detail}"
@@ -291,7 +292,18 @@ internal sealed partial class Direct3DHost
             if (Renderer.UseDlssGeneration)
                 detail = Renderer.DlssGenerationFailure != null ? $"{Renderer.DlssGenerationFailure} · {detail}"
                     : Renderer.DlssGenerated > 0 ? "NVIDIA DLSS-G" : "DLSS-G · preparing";
-            SetFrameGenerationStatus($"{content}{multiplier}× · {limit}{10_000_000.0 / contentFramePeriod:0}→{10_000_000.0 * multiplier / contentFramePeriod:0} fps · {detail}");
+            // Timing and model selection still run for every pair. Only build
+            // a new display string when one of the visible values changes.
+            int limit = limitedMultiplier != 0 ? selectedMultiplier : 0;
+            var key = (content, multiplier, limit, contentFramePeriod, detail);
+            if (statusText == null || statusKey != key)
+            {
+                string reason = limit == 0 ? "" : $"{limit}× limited by presentation · ";
+                statusText = $"{content}{multiplier}× · {reason}{10_000_000.0 / contentFramePeriod:0}→{10_000_000.0 * multiplier / contentFramePeriod:0} fps · {detail}";
+                statusKey = key;
+                host.generationStatusFormats++;
+            }
+            SetFrameGenerationStatus(statusText);
             Volatile.Write(ref host.frameGenerationActive, true);
             return true;
         }

@@ -18,6 +18,15 @@ Use the appearance button in the top bar to switch between light and dark mode. 
 
 Use **Feedback** in the top bar to control interface sounds and animations. Both are on by default. Motion follows the Windows animation setting. Entering fullscreen expands the rounded window with a soft rebound. Move the pointer to the top center to reveal window controls. Fullscreen offers minimize, exit and close. The top-right corner also reveals the fullscreen controls. The button, Esc and F11 guide the image into the embedded preview, including when fullscreen uses another monitor. Interface sounds are paused during recording. A saved default recording folder with the previous app name moves to Xeno Capture under the same parent.
 
+## Output settings
+
+Choose **Fullscreen display**, **Frame generation** and **Preview upscaling** directly in Output. For a first session, start with standard motion and fast scaling. Expand a group to adjust the details. Closing a group keeps its settings active.
+
+- **Motion & sync** controls duplicate removal, display sync, steady fullscreen cadence and the selected generator’s motion and repair options.
+- **Picture & HUD** controls sharpness, effect strength, fullscreen smoothing and protection for text and overlays.
+- **Model & motion** appears with DLSS and DLAA. The processing resolution stays visible above it.
+- **RTX tuning** appears under AI Video Super Resolution for models that support pre-scaling and a second pass. AI Video overrides the regular upscaler while enabled.
+
 ## Experimental AI preview upscaling
 
 Xeno Capture starts with **Standard · Fast scaling** and **AI Video Super Resolution** off. Enable the AI switch under **Output** to choose a model.
@@ -66,13 +75,13 @@ Xeno reuses inference output for identical retained capture packets. Fullscreen 
 
 ## Experimental frame generation
 
-**Output → Sync preview to display** is on by default. The preview uses a one-frame DXGI queue. With frame generation **Off** and a display running at least twice the capture rate, Xeno checks 24 frame intervals for uneven delivery. If jitter persists, it can hold an early frame for up to 2 ms in the preview or fullscreen. Rendering starts before the wait, so upscaling can use that time. Stable feeds skip the wait. Turn sync off to use the next available presentation slot.
+**Output → Motion & sync → Sync preview to display** is on by default. The preview uses a one-frame DXGI queue. With frame generation **Off** and a display running at least twice the capture rate, Xeno checks 24 frame intervals for uneven delivery. If jitter persists, it can hold an early frame for up to 2 ms in the preview or fullscreen. Rendering starts before the wait, so upscaling can use that time. Stable feeds skip the wait. Turn sync off to use the next available presentation slot.
 
-**Output → Steady fullscreen cadence** gives early frames more time to absorb jitter when the display refreshes two, three or four times per capture. For 59.94 or 60 FPS, try 120, 180 or 240 Hz. The limit is half a capture interval or 8 ms, whichever is shorter. This option requires display sync on and frame generation **Off**. Windows keeps its selected display mode.
+**Output → Motion & sync → Steady fullscreen cadence** gives early frames more time to absorb jitter when the display refreshes two, three or four times per capture. For 59.94 or 60 FPS, try 120, 180 or 240 Hz. The limit is half a capture interval or 8 ms, whichever is shorter. This option requires display sync on and frame generation **Off**. Windows keeps its selected display mode.
 
 Choose **Output → Frame generation**. Generation supports input up to 1080p. With automatic duplicate removal, a 2× multiplier targets 60 FPS for a 30 FPS game captured at 60 FPS and 120 FPS for genuine 60 FPS motion. The GPU and display must sustain the target.
 
-**Output → Remove duplicate frames** works in the preview and fullscreen, even with frame generation off. Recordings keep the source cadence.
+**Output → Motion & sync → Remove duplicate frames** works in the preview and fullscreen, even with frame generation off. Recordings keep the source cadence.
 
 | Option | Preview behavior |
 | --- | --- |
@@ -170,7 +179,9 @@ Video is SDR and 8-bit, with one video input and one mono or stereo audio input.
 
 ## Build and diagnostics
 
-Install .NET SDK 10.0.404 or later and use `./build.ps1 -Standalone`. The framework-dependent option is `./build.ps1` and requires .NET Desktop Runtime 10.0.15 or later. Copy the executable together with its gpu folder. The .NET SDK may download official Windows SDK and .NET runtime packs.
+Use `XenoCapture.exe --render-benchmark <folder> --compare-frames` to compare full scans with duplicate detection on synthetic 1080p and 4K frames. Times are median microseconds per comparison across five batches. A matching center sample always requires full-frame verification. These CPU timings exclude GPU and display latency.
+
+Install .NET SDK 10.0.405 or later and use `./build.ps1 -Standalone`. The framework-dependent option is `./build.ps1` and requires .NET Desktop Runtime 10.0.16 or later. Copy the executable together with its gpu folder. The .NET SDK may download official Windows SDK and .NET runtime packs.
 
 For a source build, use MSVC and the Windows SDK versions configured in `tools/Build-GpuBridge.ps1` and obtain the official [NVIDIA RTX Video SDK v1.1.0](https://developer.nvidia.com/rtx-video-sdk). Before running `build.ps1`, prepare the native files expected by the project:
 

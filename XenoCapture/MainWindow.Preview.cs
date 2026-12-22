@@ -57,7 +57,7 @@ public partial class MainWindow
     void UpdateMetrics(object? sender, EventArgs e)
     {
         RefreshPhoneVolume();
-        UpdateUpscalingStatus();
+        if (Connected) UpdatePlaybackStatus();
         long now = Clock.Now;
         double seconds = Math.Max(.001, (now - previousMetricTime) / 10_000_000.0);
         previousMetricTime = now;
@@ -156,6 +156,7 @@ public partial class MainWindow
         }
         Apply(embeddedPreview);
         Apply(fullscreenPreview);
+        UpdateOptionSummaries();
         if (IsLoaded) SaveSettings();
     }
 
@@ -211,6 +212,7 @@ public partial class MainWindow
     void SteadyFullscreenPacingChanged(object sender, RoutedEventArgs e)
     {
         if (fullscreenPreview != null) fullscreenPreview.SteadyFullscreenPacing = SelectedSteadyFullscreenPacing;
+        UpdateOptionSummaries();
         if (IsLoaded) SaveSettings();
     }
     DuplicateMode SelectedDuplicates => DuplicateFrames?.SelectedIndex is >= 0 and <= 3
@@ -253,9 +255,10 @@ public partial class MainWindow
             bool streaming = settings.Model == VideoModel.Streaming;
             StreamingQuality.Visibility = streaming ? Visibility.Visible : Visibility.Collapsed;
             AiVideoQuality.Visibility = streaming ? Visibility.Collapsed : Visibility.Visible;
+        }
+        if (AiInputOptions != null && AiResolutionLabel != null && AiVideoResolution != null)
             AiInputOptions.Visibility = AiResolutionLabel.Visibility = AiVideoResolution.Visibility = settings.NativeOnly
                 ? Visibility.Collapsed : Visibility.Visible;
-        }
         if(embeddedPreview!=null)embeddedPreview.AiVideo=settings;
         if(fullscreenPreview!=null)fullscreenPreview.AiVideo=settings;
         if(AiVideoControls!=null)AiVideoControls.IsEnabled=settings.Enabled;
@@ -277,6 +280,7 @@ public partial class MainWindow
         var settings = SelectedDlss;
         if (embeddedPreview != null) embeddedPreview.Dlss = settings;
         if (fullscreenPreview != null) fullscreenPreview.Dlss = settings;
+        UpdateOptionSummaries();
         if (IsLoaded) SaveSettings();
     }
     void UpscalingChanged(object sender, SelectionChangedEventArgs e)
@@ -285,14 +289,30 @@ public partial class MainWindow
         if (fullscreenPreview != null) fullscreenPreview.Upscaler = SelectedUpscaler;
         UpdateUpscalingStatus(); if (IsLoaded) SaveSettings();
     }
+    void UpdateOptionSummaries()
+    {
+        if (RestoreHud == null) return;
+        string sync = !SelectedSourcePacing ? "Unsynced"
+            : SelectedSteadyFullscreenPacing && SelectedFrameGeneration == FrameGenerationMode.Off ? "Steady" : "Synced";
+        string duplicates = SelectedDuplicates switch
+        {
+            DuplicateMode.Off => "All frames",
+            DuplicateMode.HalfRate => "Half rate",
+            DuplicateMode.OriginalsOnly => "Originals",
+            _ => "Auto"
+        };
+        MotionGroup.Tag = $"{duplicates} · {sync}";
+        PictureGroup.Tag = RestoreHud.IsChecked == true ? "HUD protected"
+            : !Sharpness.IsEnabled ? "Basic scaling" : $"Sharpness {Sharpness.Value:P0}";
+        ModelGroup.Tag = DlssModel.SelectedIndex switch { 1 => "Model M", 2 => "Model L", _ => "Model K" };
+        var ai = SelectedAiVideo;
+        RtxGroup.Tag = ai.DoubleSr ? "Two passes" : ai.SmartActive ? "Smart SR"
+            : ai.Prescale > 0 ? "Pre-scaled" : "Default";
+    }
+
     void UpdateUpscalingStatus()
     {
-        if (FrameGenerationHint != null) FrameGenerationHint.Text = SelectedDuplicates == DuplicateMode.OriginalsOnly
-            ? "Generation paused · original frames only"
-            : SelectedFrameGeneration == FrameGenerationMode.Off
-            ? (SelectedSourcePacing ? "Off · display sync enabled" : "Off · lowest preview delay")
-            : activePreview?.FrameGenerationStatus ?? FrameGenerationPolicy.WaitingStatus(SelectedFrameGeneration);
-        bool aiEnabled=SelectedAiVideo.Enabled;
+        bool aiEnabled = AiVideoToggle?.IsChecked == true;
         bool temporal = SelectedUpscaler is PreviewUpscaler.Dlss or PreviewUpscaler.Dlaa;
         if (EffectStrengthControls != null)
             EffectStrengthControls.Visibility = aiEnabled || temporal || SelectedUpscaler == PreviewUpscaler.RtxVideo
@@ -302,10 +322,26 @@ public partial class MainWindow
             DlaaResolutionControls.Visibility = SelectedUpscaler == PreviewUpscaler.Dlaa ? Visibility.Visible : Visibility.Collapsed;
         if (DlssResolutionControls != null)
             DlssResolutionControls.Visibility = SelectedUpscaler == PreviewUpscaler.Dlss ? Visibility.Visible : Visibility.Collapsed;
-        if(AiVideoHint!=null)AiVideoHint.Text=aiEnabled ? !Connected?"Waiting for video · AI preview only":activePreview?.AiVideoStatus??"Waiting for video · AI preview only":"Off · uses the selected preview filter";
         bool performance = SelectedUpscaler == PreviewUpscaler.Performance && !aiEnabled;
         if (Sharpness != null) Sharpness.IsEnabled = !performance;
         if (FullscreenEdgeSmoothing != null) FullscreenEdgeSmoothing.IsEnabled = !performance;
+        UpdateOptionSummaries();
+        UpdatePlaybackStatus();
+    }
+
+    void UpdatePlaybackStatus()
+    {
+        bool aiEnabled = AiVideoToggle?.IsChecked == true;
+        bool temporal = SelectedUpscaler is PreviewUpscaler.Dlss or PreviewUpscaler.Dlaa;
+        bool performance = SelectedUpscaler == PreviewUpscaler.Performance && !aiEnabled;
+        if (FrameGenerationHint != null) FrameGenerationHint.Text = SelectedDuplicates == DuplicateMode.OriginalsOnly
+            ? "Generation paused · original frames only"
+            : SelectedFrameGeneration == FrameGenerationMode.Off
+            ? (SelectedSourcePacing ? "Off · display sync enabled" : "Off · lowest preview delay")
+            : activePreview?.FrameGenerationStatus ?? FrameGenerationPolicy.WaitingStatus(SelectedFrameGeneration);
+        if (AiVideoHint != null)
+            AiVideoHint.Text = aiEnabled ? (Connected ? activePreview?.AiVideoStatus : null) ?? "Waiting for video · AI preview only"
+                : "Off · uses the selected preview filter";
         if (EnhancementStatus == null) return;
         if(aiEnabled)
         {
@@ -360,5 +396,6 @@ public partial class MainWindow
         if (embeddedPreview != null) embeddedPreview.Sharpness = e.NewValue;
         if (fullscreenPreview != null) fullscreenPreview.Sharpness = e.NewValue;
         if (SharpnessValue != null) SharpnessValue.Text = $"{e.NewValue:P0}";
+        UpdateOptionSummaries();
     }
 }

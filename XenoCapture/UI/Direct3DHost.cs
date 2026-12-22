@@ -63,6 +63,8 @@ internal sealed partial class Direct3DHost : HwndHost
     }
     public long SkippedCaptureDuplicates => Interlocked.Read(ref skippedCaptureDuplicates);
     public string FrameGenerationStatus => Volatile.Read(ref frameGenerationStatus);
+    int generationStatusFormats;
+    internal int GenerationStatusFormats => Volatile.Read(ref generationStatusFormats);
     public bool FrameGenerationActive => Volatile.Read(ref frameGenerationActive);
     volatile bool retryVfx;
     internal void RequestVfxRetry()

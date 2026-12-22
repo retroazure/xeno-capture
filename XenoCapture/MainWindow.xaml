@@ -11,6 +11,49 @@
                         CornerRadius="0" UseAeroCaptionButtons="False"/>
   </shell:WindowChrome.WindowChrome>
   <Window.Resources>
+    <Style x:Key="OptionsGroup" TargetType="Expander">
+      <Setter Property="Margin" Value="0,9,0,0"/>
+      <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Expander">
+            <StackPanel>
+              <ToggleButton IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
+                            AutomationProperties.Name="{Binding Header, RelativeSource={RelativeSource TemplatedParent}}" Content="{TemplateBinding Header}"
+                            Tag="{TemplateBinding Tag}" Foreground="{TemplateBinding Foreground}" Cursor="Hand">
+                <ToggleButton.Template>
+                  <ControlTemplate TargetType="ToggleButton">
+                    <Border x:Name="Row" Background="{DynamicResource InsetBrush}" BorderBrush="{DynamicResource LineBrush}"
+                            BorderThickness="1" CornerRadius="8" Padding="10,7">
+                      <DockPanel>
+                        <Path x:Name="Chevron" DockPanel.Dock="Right" Data="M0,0 L4,4 L8,0" StrokeThickness="1.5"
+                              Stroke="{DynamicResource Accent}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                        <ContentPresenter VerticalAlignment="Center" TextElement.FontSize="12" TextElement.FontWeight="SemiBold"/>
+                        <TextBlock Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Margin="6,0,0,0"
+                                   HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="11"
+                                   Foreground="{DynamicResource Muted}" TextTrimming="CharacterEllipsis"/>
+                      </DockPanel>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                      <Trigger Property="IsMouseOver" Value="True">
+                        <Setter TargetName="Row" Property="Background" Value="{DynamicResource AccentSoft}"/>
+                      </Trigger>
+                      <Trigger Property="IsKeyboardFocused" Value="True">
+                        <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                      </Trigger>
+                      <Trigger Property="IsChecked" Value="True">
+                        <Setter TargetName="Chevron" Property="Data" Value="M0,4 L4,0 L8,4"/>
+                      </Trigger>
+                    </ControlTemplate.Triggers>
+                  </ControlTemplate>
+                </ToggleButton.Template>
+              </ToggleButton>
+              <ContentPresenter Visibility="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource ShowWhenEnabled}}"/>
+            </StackPanel>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <Style x:Key="CaptionButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
       <Setter Property="Width" Value="38"/>
       <Setter Property="Height" Value="32"/>
@@ -210,7 +253,7 @@
         </Border>
       </Grid>
 
-      <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <ScrollViewer x:Name="SettingsScroll" Grid.Column="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Margin="0,0,4,0">
           <Border Style="{StaticResource Card}">
             <StackPanel>
@@ -239,53 +282,71 @@
                 <Border Style="{StaticResource SectionIndex}"><TextBlock Text="2" HorizontalAlignment="Center" VerticalAlignment="Center" FontWeight="SemiBold"/></Border>
                 <TextBlock Text="Output" Style="{StaticResource SectionHeading}"/>
               </StackPanel>
-              <Border Background="{DynamicResource InsetBrush}" BorderBrush="{DynamicResource LineBrush}"
-                      BorderThickness="1" CornerRadius="12" Padding="10">
+              <TextBlock Text="Fullscreen display" Style="{StaticResource Label}" Margin="0,0,0,6"/>
+              <ComboBox x:Name="FullscreenDisplay" DropDownOpened="FullscreenDisplayOpened" SelectionChanged="FullscreenDisplayChanged"
+                        AutomationProperties.Name="Fullscreen display"/>
+              <TextBlock Text="Frame generation" Margin="0,12,0,6" Style="{StaticResource Label}"/>
+              <ComboBox x:Name="PreviewFrameGeneration" SelectedIndex="0" SelectionChanged="FrameGenerationChanged"
+                        AutomationProperties.Name="Frame generation"
+                        ToolTip="Interpolation adds about one content frame of delay. The monitor must support the output rate. Preview only.">
+                <ComboBoxItem Content="Off · Standard motion"/>
+                <ComboBoxItem Content="Adaptive 2× · Motion checked"/>
+                <ComboBoxItem Content="Adaptive 3× · Motion checked"/>
+                <ComboBoxItem Content="Adaptive 4× · Motion checked"/>
+                <ComboBoxItem Content="Adaptive 5× · Motion checked"/>
+                <ComboBoxItem Content="Adaptive 6× · Motion checked"/>
+                <ComboBoxItem Content="Adaptive 7× · Motion checked"/>
+                <ComboBoxItem Content="Adaptive 8× · Motion checked"/>
+                <ComboBoxItem Content="Auto · Match display"
+                              ToolTip="Choose up to 8× using the detected content rate and display refresh. Reduce the rate if presentation falls behind."/>
+                <ComboBoxItem Content="Smooth 2× · 30 FPS games"
+                              ToolTip="For 30 FPS games captured at 60 FPS. Adds up to one more capture interval to smooth occasional 50 ms frame pairs."/>
+                <ComboBoxItem Content="RIFE 2× · DirectML"
+                              ToolTip="AI frame interpolation using RIFE 4.26. Requires a DirectX 12 GPU. First use prepares the model."/>
+                <ComboBoxItem Content="RIFE 3× · DirectML"
+                              ToolTip="AI frame interpolation using RIFE 4.22 Lite. First use prepares the model. High GPU load."/>
+                <ComboBoxItem Content="DLSS 2× · Frame Generation"/>
+                <ComboBoxItem Content="DLSS 3× · Multi Frame Generation"/>
+                <ComboBoxItem Content="DLSS 4× · Multi Frame Generation"/>
+                <ComboBoxItem Content="DLSS 6× · Multi Frame Generation"/>
+                <ComboBoxItem Content="VFG 2× · NVIDIA"/>
+                <ComboBoxItem Content="VFG 3× · NVIDIA"/>
+                <ComboBoxItem Content="VFG 4× · NVIDIA"/>
+                <ComboBoxItem Content="VFG 5× · NVIDIA"/>
+                <ComboBoxItem Content="VFG 6× · NVIDIA"/>
+                <ComboBoxItem Content="VFG 7× · NVIDIA"/>
+                <ComboBoxItem Content="VFG 8× · NVIDIA"/>
+                <ComboBoxItem Content="VFG Smooth 2× · 30 FPS games"
+                              ToolTip="Reserve an extra capture interval to smooth occasional 50 ms frame pairs on a 60 FPS signal."/>
+                <ComboBoxItem Content="VFG Auto · Match display"
+                              ToolTip="Choose up to 8× from the display and source rates. Reduce the multiplier if the GPU falls behind."/>
+              </ComboBox>
+              <DockPanel Margin="0,6,0,0">
+                <Button x:Name="VfgSetupButton" DockPanel.Dock="Right" Content="Install VFG" Click="OpenVfxSetup"
+                        Foreground="{DynamicResource Accent}" Background="{DynamicResource AccentSoft}"
+                        Padding="10,4" MinHeight="26" FontSize="11" Margin="6,0,0,0" VerticalAlignment="Center"
+                        ToolTip="Download or verify NVIDIA Video Effects for VFG and additional super resolution models."/>
+                <TextBlock x:Name="FrameGenerationHint" Text="Off · lowest preview delay" Foreground="{DynamicResource Muted}"
+                           VerticalAlignment="Center" FontSize="11" TextWrapping="Wrap"/>
+              </DockPanel>
+              <Expander x:Name="MotionGroup" Header="Motion &amp; sync" Style="{StaticResource OptionsGroup}">
                 <StackPanel>
-                  <TextBlock Text="Frame generation" Style="{StaticResource Label}"/>
-                  <ComboBox x:Name="PreviewFrameGeneration" SelectedIndex="0" SelectionChanged="FrameGenerationChanged"
-                            AutomationProperties.Name="Frame generation"
-                            ToolTip="Interpolation adds about one content frame of delay. The monitor must support the output rate. Preview only.">
-                    <ComboBoxItem Content="Off · Standard motion"/>
-                    <ComboBoxItem Content="Adaptive 2× · Motion checked"/>
-                    <ComboBoxItem Content="Adaptive 3× · Motion checked"/>
-                    <ComboBoxItem Content="Adaptive 4× · Motion checked"/>
-                    <ComboBoxItem Content="Adaptive 5× · Motion checked"/>
-                    <ComboBoxItem Content="Adaptive 6× · Motion checked"/>
-                    <ComboBoxItem Content="Adaptive 7× · Motion checked"/>
-                    <ComboBoxItem Content="Adaptive 8× · Motion checked"/>
-                    <ComboBoxItem Content="Auto · Match display"
-                                  ToolTip="Choose up to 8× using the detected content rate and display refresh. Reduce the rate if presentation falls behind."/>
-                    <ComboBoxItem Content="Smooth 2× · 30 FPS games"
-                                  ToolTip="For 30 FPS games captured at 60 FPS. Adds up to one more capture interval to smooth occasional 50 ms frame pairs."/>
-                    <ComboBoxItem Content="RIFE 2× · DirectML"
-                                  ToolTip="AI frame interpolation using RIFE 4.26. Requires a DirectX 12 GPU. First use prepares the model."/>
-                    <ComboBoxItem Content="RIFE 3× · DirectML"
-                                  ToolTip="AI frame interpolation using RIFE 4.22 Lite. First use prepares the model. High GPU load."/>
-                    <ComboBoxItem Content="DLSS 2× · Frame Generation"/>
-                    <ComboBoxItem Content="DLSS 3× · Multi Frame Generation"/>
-                    <ComboBoxItem Content="DLSS 4× · Multi Frame Generation"/>
-                    <ComboBoxItem Content="DLSS 6× · Multi Frame Generation"/>
-                    <ComboBoxItem Content="VFG 2× · NVIDIA"/>
-                    <ComboBoxItem Content="VFG 3× · NVIDIA"/>
-                    <ComboBoxItem Content="VFG 4× · NVIDIA"/>
-                    <ComboBoxItem Content="VFG 5× · NVIDIA"/>
-                    <ComboBoxItem Content="VFG 6× · NVIDIA"/>
-                    <ComboBoxItem Content="VFG 7× · NVIDIA"/>
-                    <ComboBoxItem Content="VFG 8× · NVIDIA"/>
-                    <ComboBoxItem Content="VFG Smooth 2× · 30 FPS games"
-                                  ToolTip="Reserve an extra capture interval to smooth occasional 50 ms frame pairs on a 60 FPS signal."/>
-                    <ComboBoxItem Content="VFG Auto · Match display"
-                                  ToolTip="Choose up to 8× from the display and source rates. Reduce the multiplier if the GPU falls behind."/>
+                  <TextBlock Text="Remove duplicate frames" Style="{StaticResource Label}" Margin="0,10,0,6"/>
+                  <ComboBox x:Name="DuplicateFrames" SelectedIndex="1" SelectionChanged="DuplicateFramesChanged"
+                            AutomationProperties.Name="Remove duplicate frames"
+                            ToolTip="Preview only. Automatic keeps distinct frames. The 60 → 30 modes halve 60 Hz input even when every frame is different. Original frames only pauses generation.">
+                    <ComboBoxItem Content="Off"/>
+                    <ComboBoxItem Content="Automatic"/>
+                    <ComboBoxItem Content="60 → 30 FPS"/>
+                    <ComboBoxItem Content="60 → 30 FPS · Original frames only"/>
                   </ComboBox>
-                  <DockPanel Margin="0,6,0,0">
-                    <Button x:Name="VfgSetupButton" DockPanel.Dock="Right" Content="Install VFG" Click="OpenVfxSetup"
-                            Foreground="{DynamicResource Accent}" Background="{DynamicResource AccentSoft}"
-                            Padding="10,4" MinHeight="26" FontSize="11" Margin="6,0,0,0" VerticalAlignment="Center"
-                            ToolTip="Download or verify NVIDIA Video Effects for VFG and additional super resolution models."/>
-                    <TextBlock x:Name="FrameGenerationHint" Text="Off · lowest preview delay" Foreground="{DynamicResource Muted}"
-                               VerticalAlignment="Center" FontSize="11" TextWrapping="Wrap"/>
-                  </DockPanel>
+                  <CheckBox x:Name="SourcePacingToggle" Content="Sync preview to display" IsChecked="True" Margin="0,9,0,0"
+                            Checked="SourcePacingChanged" Unchecked="SourcePacingChanged"
+                            ToolTip="Synchronize preview presentation to the display refresh. With frame generation off, early frames may wait briefly to even out their spacing."/>
+                  <CheckBox x:Name="SteadyFullscreenPacingToggle" Content="Steady fullscreen cadence" Margin="0,9,0,0"
+                            Checked="SteadyFullscreenPacingChanged" Unchecked="SteadyFullscreenPacingChanged"
+                            IsEnabled="{Binding IsChecked, ElementName=SourcePacingToggle}"
+                            ToolTip="With generation off, persistent jitter can hold early frames for up to half a frame (8 ms maximum) on matching displays. Standard sync allows up to 2 ms."/>
                   <CheckBox x:Name="DlssLite" Content="DLSS performance mode" Visibility="Collapsed"
                             Margin="0,9,0,0" Checked="GenerationCostChanged" Unchecked="GenerationCostChanged"
                             ToolTip="Requests NVIDIA's lighter candidate blending for generated frames. May reduce image quality."/>
@@ -333,6 +394,174 @@
                               Checked="FrameRepairChanged" Unchecked="FrameRepairChanged"
                               ToolTip="Limit brightness spikes in nearly stationary parts of generated images."/>
                   </StackPanel>
+                </StackPanel>
+              </Expander>
+              <TextBlock Text="Preview upscaling" Style="{StaticResource Label}" Margin="0,13,0,6"/>
+              <ComboBox x:Name="PreviewUpscaling" SelectedIndex="0" SelectionChanged="UpscalingChanged" AutomationProperties.Name="Preview upscaling"
+                        ToolTip="Normal uses NVIDIA Image Scaling. RTX Video runs the NVIDIA AI model when the preview is enlarged and falls back to Normal when unavailable.">
+                <ComboBoxItem Content="Standard · Fast scaling"/>
+                <ComboBoxItem Content="Normal · Adaptive detail"/>
+                <ComboBoxItem Content="RTX Video Super Resolution"/>
+                <ComboBoxItem Content="Performance · Lowest GPU load"
+                              ToolTip="Uses basic scaling without preview sharpening or fullscreen edge smoothing."/>
+                <ComboBoxItem Content="DLSS Super Resolution · RTX"
+                              ToolTip="Experimental NVIDIA temporal upscaling for enlarged video. Captures lack game depth and motion data. Keep AI Video Super Resolution off to use DLSS."/>
+                <ComboBoxItem Content="DLAA · Anti-aliasing"
+                              ToolTip="Run NVIDIA anti-aliasing at the source size or choose a processing resolution."/>
+              </ComboBox>
+              <TextBlock x:Name="RtxVideoHint" Visibility="Collapsed" Foreground="{DynamicResource Muted}" FontSize="11"
+                         TextWrapping="Wrap" Margin="0,6,0,0"/>
+              <StackPanel x:Name="DlssControls" Visibility="Collapsed">
+                <StackPanel x:Name="DlaaResolutionControls" Visibility="Collapsed">
+                  <TextBlock Text="DLAA processing resolution" Style="{StaticResource Label}" Margin="0,10,0,6"/>
+                  <ComboBox x:Name="DlaaTarget" SelectedIndex="0" SelectionChanged="DlssChanged"
+                            AutomationProperties.Name="DLAA processing resolution"
+                            ToolTip="Xeno fits the capture to this size before applying DLAA. Higher resolutions use more GPU time and memory.">
+                    <ComboBoxItem Content="Native · Source resolution"/>
+                    <ComboBoxItem Content="720p · HD"/>
+                    <ComboBoxItem Content="1080p · Full HD"/>
+                    <ComboBoxItem Content="1440p · QHD"/>
+                    <ComboBoxItem Content="4K · 2160p"/>
+                    <ComboBoxItem Content="5K · 2880p"/>
+                    <ComboBoxItem Content="6K · 3456p"/>
+                    <ComboBoxItem Content="7K · 4032p"/>
+                    <ComboBoxItem Content="8K · 4320p"/>
+                  </ComboBox>
+                </StackPanel>
+                <StackPanel x:Name="DlssResolutionControls">
+                  <TextBlock Text="DLSS processing resolution" Style="{StaticResource Label}" Margin="0,10,0,6"/>
+                  <ComboBox x:Name="DlssTarget" SelectedIndex="0" SelectionChanged="DlssChanged" AutomationProperties.Name="DLSS resolution"
+                            ToolTip="Large targets increase GPU time and memory use. Auto uses DLAA when the preview fits inside the input.">
+                    <ComboBoxItem Content="Auto · Fit preview"/>
+                    <ComboBoxItem Content="1440p · QHD"/>
+                    <ComboBoxItem Content="4K · 2160p"/>
+                    <ComboBoxItem Content="5K · 2880p"/>
+                    <ComboBoxItem Content="6K · 3456p"/>
+                    <ComboBoxItem Content="7K · 4032p"/>
+                    <ComboBoxItem Content="8K · 4320p"/>
+                  </ComboBox>
+                </StackPanel>
+                <Expander x:Name="ModelGroup" Header="Model &amp; motion" Style="{StaticResource OptionsGroup}">
+                  <StackPanel>
+                    <TextBlock Text="NVIDIA model" Style="{StaticResource Label}" Margin="0,10,0,6"/>
+                    <ComboBox x:Name="DlssModel" SelectedIndex="0" SelectionChanged="DlssChanged" AutomationProperties.Name="DLSS and DLAA model">
+                      <ComboBoxItem Content="DLSS 4 · K"/>
+                      <ComboBoxItem Content="DLSS 4.5 · M"/>
+                      <ComboBoxItem Content="DLSS 4.5 Ultra Performance · L"/>
+                    </ComboBox>
+                    <TextBlock Text="Scaling motion" Style="{StaticResource Label}" Margin="0,10,0,6"/>
+                    <ComboBox x:Name="DlssScalingMotion" SelectedIndex="1" SelectionChanged="DlssChanged"
+                              AutomationProperties.Name="DLSS and DLAA scaling motion"
+                              ToolTip="Auto uses optical flow. Zero vectors skips optical flow for scaling but can increase ghosting.">
+                      <ComboBoxItem Content="Auto"/>
+                      <ComboBoxItem Content="Optical flow"/>
+                      <ComboBoxItem Content="Zero vectors"/>
+                    </ComboBox>
+                    <StackPanel Visibility="{Binding Visibility, ElementName=DlssResolutionControls}">
+                      <TextBlock Text="DLSS input pre-scale" Style="{StaticResource Label}" Margin="0,10,0,6"/>
+                      <ComboBox x:Name="DlssPrescale" SelectionChanged="DlssChanged" MaxDropDownHeight="300"
+                                AutomationProperties.Name="DLSS input pre-scale"
+                                ToolTip="Reduce the input before reconstruction. Smaller inputs can lose detail. Recording and DLAA are unaffected."/>
+                      <TextBlock Text="DLSS quality hint" Style="{StaticResource Label}" Margin="0,10,0,6"/>
+                      <ComboBox x:Name="DlssQuality" SelectedIndex="0" SelectionChanged="DlssChanged" AutomationProperties.Name="DLSS quality hint"
+                                ToolTip="Requests an NVIDIA quality mode. The captured input resolution stays fixed.">
+                        <ComboBoxItem Content="Quality"/>
+                        <ComboBoxItem Content="Balanced"/>
+                        <ComboBoxItem Content="Performance"/>
+                        <ComboBoxItem Content="Ultra Performance"/>
+                      </ComboBox>
+                    </StackPanel>
+                  </StackPanel>
+                </Expander>
+              </StackPanel>
+              <Border Background="{DynamicResource InsetBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                      CornerRadius="12" Padding="10" Margin="0,12,0,0">
+                <StackPanel>
+                  <CheckBox x:Name="AiVideoToggle" Content="AI Video Super Resolution" IsChecked="False" Checked="AiVideoChanged" Unchecked="AiVideoChanged"
+                            ToolTip="Optional NVIDIA RTX Video filter for finished capture video. Requires a supported RTX GPU. Preview only."/>
+                  <TextBlock x:Name="AiVideoHint" Text="Off · uses the selected preview filter" Foreground="{DynamicResource Muted}"
+                             FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                  <StackPanel x:Name="AiVideoControls" IsEnabled="False" Margin="0,9,0,0"
+                              Visibility="{Binding IsChecked, ElementName=AiVideoToggle, Converter={StaticResource ShowWhenEnabled}}">
+                    <TextBlock Text="RTX Video model" Style="{StaticResource Label}"/>
+                    <ComboBox x:Name="AiModel" SelectedIndex="0" SelectionChanged="AiVideoChanged"
+                              AutomationProperties.Name="RTX Video model" Margin="0,0,0,9">
+                      <ComboBoxItem Content="Standard · General video"/>
+                      <ComboBoxItem Content="High bitrate · Clean HDMI"/>
+                      <ComboBoxItem Content="Streaming · Compressed video"/>
+                      <ComboBoxItem Content="Deblur · Native resolution"/>
+                      <ComboBoxItem Content="Denoise · Native resolution"/>
+                    </ComboBox>
+                    <TextBlock x:Name="AiResolutionLabel" Text="AI output resolution" Style="{StaticResource Label}"/>
+                    <ComboBox x:Name="AiVideoResolution" SelectedIndex="0" SelectionChanged="AiVideoChanged" AutomationProperties.Name="AI output resolution">
+                      <ComboBoxItem Content="Auto · Fit preview"/><ComboBoxItem Content="720p · HD"/>
+                      <ComboBoxItem Content="1080p · Full HD"/><ComboBoxItem Content="1440p · QHD"/><ComboBoxItem Content="4K · Ultra HD"/>
+                      <ComboBoxItem Content="5K · 2880p"/><ComboBoxItem Content="6K · 3456p"/>
+                      <ComboBoxItem Content="7K · 4032p"/><ComboBoxItem Content="8K · 4320p"/>
+                    </ComboBox>
+                    <TextBlock Text="AI quality" Style="{StaticResource Label}" Margin="0,9,0,6"/>
+                    <ComboBox x:Name="StreamingQuality" SelectedIndex="0" SelectionChanged="AiVideoChanged"
+                              Visibility="Collapsed" AutomationProperties.Name="Streaming quality">
+                      <ComboBoxItem Content="Balanced"/><ComboBoxItem Content="Ultra"/>
+                    </ComboBox>
+                    <ComboBox x:Name="AiVideoQuality" SelectedIndex="2" SelectionChanged="AiVideoChanged" AutomationProperties.Name="AI quality">
+                      <ComboBoxItem Content="Performance"/><ComboBoxItem Content="Balanced"/><ComboBoxItem Content="High"/>
+                      <ComboBoxItem Content="Ultra · Maximum quality"/>
+                    </ComboBox>
+                    <Expander x:Name="RtxGroup" Header="RTX tuning" Style="{StaticResource OptionsGroup}"
+                              Visibility="{Binding Visibility, ElementName=AiInputOptions}">
+                      <StackPanel>
+                        <StackPanel x:Name="AiInputOptions">
+                          <CheckBox x:Name="SmartSr" Content="Smart SR · Detect render size" Margin="0,9,0,0"
+                                    Checked="AiVideoChanged" Unchecked="AiVideoChanged"
+                                    ToolTip="Experimental. Look for an enlarged 16:9 signal before RTX Video. Replaces manual pre-scale with automatic detection."/>
+                          <TextBlock Text="RTX input pre-scale" Style="{StaticResource Label}" Margin="0,9,0,6"/>
+                          <ComboBox x:Name="AiPrescale" SelectionChanged="AiVideoChanged" MaxDropDownHeight="300"
+                                    AutomationProperties.Name="RTX input pre-scale" ToolTip="Optional input reduction. Leave off for maximum detail."/>
+                        </StackPanel>
+                        <StackPanel x:Name="SecondPassOptions">
+                          <TextBlock Text="Second RTX pass" Style="{StaticResource Label}" Margin="0,9,0,6"/>
+                          <ComboBox x:Name="SecondResolution" SelectedIndex="0" SelectionChanged="AiVideoChanged"
+                                    AutomationProperties.Name="Second RTX pass resolution"
+                                    ToolTip="Select a larger target than the first pass. Requires additional GPU time and memory.">
+                            <ComboBoxItem Content="Off"/><ComboBoxItem Content="1440p · QHD"/>
+                            <ComboBoxItem Content="4K · Ultra HD"/><ComboBoxItem Content="5K · 2880p"/>
+                            <ComboBoxItem Content="6K · 3456p"/><ComboBoxItem Content="7K · 4032p"/><ComboBoxItem Content="8K · 4320p"/>
+                          </ComboBox>
+                          <ComboBox x:Name="SecondModel" Visibility="Collapsed" SelectedIndex="1" SelectionChanged="AiVideoChanged"
+                                    Margin="0,8,0,0" AutomationProperties.Name="Second RTX pass model and quality">
+                            <ComboBoxItem Content="High bitrate · Performance"/><ComboBoxItem Content="High bitrate · Balanced"/>
+                            <ComboBoxItem Content="High bitrate · High"/><ComboBoxItem Content="High bitrate · Ultra"/>
+                            <ComboBoxItem Content="Streaming · Balanced"/><ComboBoxItem Content="Streaming · Ultra"/>
+                          </ComboBox>
+                        </StackPanel>
+                      </StackPanel>
+                    </Expander>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+              <Expander x:Name="PictureGroup" Header="Picture &amp; HUD" Style="{StaticResource OptionsGroup}">
+                <StackPanel>
+                  <StackPanel x:Name="EffectStrengthControls" Visibility="Collapsed" Margin="0,10,0,0">
+                    <Grid Margin="0,0,0,5">
+                      <TextBlock Text="AI effect strength" Style="{StaticResource Label}" Margin="0"/>
+                      <TextBlock x:Name="EffectStrengthValue" Text="100%" Foreground="{DynamicResource Accent}" FontSize="11"
+                                 FontWeight="SemiBold" HorizontalAlignment="Right"/>
+                    </Grid>
+                    <Slider x:Name="EffectStrength" Minimum="0" Maximum="1" Value="1" SmallChange="0.05"
+                            AutomationProperties.Name="AI effect strength" ValueChanged="EffectStrengthChanged"
+                            ToolTip="Mix the processed image with the source. Lower this to soften halos and flicker. The model still runs."/>
+                  </StackPanel>
+                  <Grid Margin="0,12,0,5">
+                    <TextBlock Text="Preview sharpness" Style="{StaticResource Label}" Margin="0"/>
+                    <TextBlock x:Name="SharpnessValue" Text="25%" Foreground="{DynamicResource Accent}" FontSize="11"
+                               FontWeight="SemiBold" HorizontalAlignment="Right"/>
+                  </Grid>
+                  <Slider x:Name="Sharpness" Minimum="0" Maximum="1" Value="0.25" ValueChanged="SharpnessChanged" SmallChange="0.05"
+                          AutomationProperties.Name="Preview sharpness" ToolTip="GPU sharpening on the preview only."/>
+                  <CheckBox x:Name="FullscreenEdgeSmoothing" Content="Smooth jagged edges in fullscreen" IsChecked="True"
+                            Checked="FullscreenEdgeSmoothingChanged" Unchecked="FullscreenEdgeSmoothingChanged" Margin="0,9,0,0"
+                            ToolTip="Smooths stair-step edges from the console video at native size and when upscaling."/>
                   <CheckBox x:Name="RestoreHud" Content="Keep HUD free of preview effects" Margin="0,9,0,0"
                             Checked="FrameRepairChanged" Unchecked="FrameRepairChanged"
                             ToolTip="Restore the selected areas from the original video after sharpening or upscaling. Also works with frame generation off."/>
@@ -361,180 +590,8 @@
                               Checked="FrameRepairChanged" Unchecked="FrameRepairChanged"
                               ToolTip="Keep the lower middle of the picture at source cadence, including the background."/>
                   </StackPanel>
-                  <TextBlock Text="Remove duplicate frames" Style="{StaticResource Label}" Margin="0,10,0,6"/>
-                  <ComboBox x:Name="DuplicateFrames" SelectedIndex="1" SelectionChanged="DuplicateFramesChanged"
-                            AutomationProperties.Name="Remove duplicate frames"
-                            ToolTip="Preview only. Automatic keeps distinct frames. The 60 → 30 modes halve 60 Hz input even when every frame is different. Original frames only pauses generation.">
-                    <ComboBoxItem Content="Off"/>
-                    <ComboBoxItem Content="Automatic"/>
-                    <ComboBoxItem Content="60 → 30 FPS"/>
-                    <ComboBoxItem Content="60 → 30 FPS · Original frames only"/>
-                  </ComboBox>
-                  <CheckBox x:Name="SourcePacingToggle" Content="Sync preview to display" IsChecked="True" Margin="0,9,0,0"
-                            Checked="SourcePacingChanged" Unchecked="SourcePacingChanged"
-                            ToolTip="Synchronize preview presentation to the display refresh. With frame generation off, early frames may wait briefly to even out their spacing."/>
-                  <CheckBox x:Name="SteadyFullscreenPacingToggle" Content="Steady fullscreen cadence" Margin="0,9,0,0"
-                            Checked="SteadyFullscreenPacingChanged" Unchecked="SteadyFullscreenPacingChanged"
-                            IsEnabled="{Binding IsChecked, ElementName=SourcePacingToggle}"
-                            ToolTip="With generation off, persistent jitter can hold early frames for up to half a frame (8 ms maximum) on matching displays. Standard sync allows up to 2 ms."/>
                 </StackPanel>
-              </Border>
-              <TextBlock Text="Fullscreen display" Style="{StaticResource Label}" Margin="0,13,0,6"/>
-              <ComboBox x:Name="FullscreenDisplay" DropDownOpened="FullscreenDisplayOpened" SelectionChanged="FullscreenDisplayChanged"
-                        AutomationProperties.Name="Fullscreen display"/>
-              <CheckBox x:Name="FullscreenEdgeSmoothing" Content="Smooth jagged edges in fullscreen" IsChecked="True"
-                        Checked="FullscreenEdgeSmoothingChanged" Unchecked="FullscreenEdgeSmoothingChanged" Margin="0,9,0,0"
-                        ToolTip="Smooths stair-step edges from the console video at native size and when upscaling."/>
-              <TextBlock Text="Preview upscaling" Style="{StaticResource Label}" Margin="0,13,0,6"/>
-              <ComboBox x:Name="PreviewUpscaling" SelectedIndex="0" SelectionChanged="UpscalingChanged" AutomationProperties.Name="Preview upscaling"
-                        ToolTip="Normal uses NVIDIA Image Scaling. RTX Video runs the NVIDIA AI model when the preview is enlarged and falls back to Normal when unavailable.">
-                <ComboBoxItem Content="Standard · Fast scaling"/>
-                <ComboBoxItem Content="Normal · Adaptive detail"/>
-                <ComboBoxItem Content="RTX Video Super Resolution"/>
-                <ComboBoxItem Content="Performance · Lowest GPU load"
-                              ToolTip="Uses basic scaling without preview sharpening or fullscreen edge smoothing."/>
-                <ComboBoxItem Content="DLSS Super Resolution · RTX"
-                              ToolTip="Experimental NVIDIA temporal upscaling for enlarged video. Captures lack game depth and motion data. Keep AI Video Super Resolution off to use DLSS."/>
-                <ComboBoxItem Content="DLAA · Anti-aliasing"
-                              ToolTip="Run NVIDIA anti-aliasing at the source size or choose a processing resolution."/>
-              </ComboBox>
-              <StackPanel x:Name="DlssControls" Visibility="Collapsed">
-                <StackPanel x:Name="DlaaResolutionControls" Visibility="Collapsed">
-                  <TextBlock Text="DLAA processing resolution" Style="{StaticResource Label}" Margin="0,10,0,6"/>
-                  <ComboBox x:Name="DlaaTarget" SelectedIndex="0" SelectionChanged="DlssChanged"
-                            AutomationProperties.Name="DLAA processing resolution"
-                            ToolTip="Xeno fits the capture to this size before applying DLAA. Higher resolutions use more GPU time and memory.">
-                    <ComboBoxItem Content="Native · Source resolution"/>
-                    <ComboBoxItem Content="720p · HD"/>
-                    <ComboBoxItem Content="1080p · Full HD"/>
-                    <ComboBoxItem Content="1440p · QHD"/>
-                    <ComboBoxItem Content="4K · 2160p"/>
-                    <ComboBoxItem Content="5K · 2880p"/>
-                    <ComboBoxItem Content="6K · 3456p"/>
-                    <ComboBoxItem Content="7K · 4032p"/>
-                    <ComboBoxItem Content="8K · 4320p"/>
-                  </ComboBox>
-                </StackPanel>
-                <TextBlock Text="NVIDIA model" Style="{StaticResource Label}" Margin="0,10,0,6"/>
-                <ComboBox x:Name="DlssModel" SelectedIndex="0" SelectionChanged="DlssChanged" AutomationProperties.Name="DLSS and DLAA model">
-                  <ComboBoxItem Content="DLSS 4 · K"/>
-                  <ComboBoxItem Content="DLSS 4.5 · M"/>
-                  <ComboBoxItem Content="DLSS 4.5 Ultra Performance · L"/>
-                </ComboBox>
-                <TextBlock Text="Scaling motion" Style="{StaticResource Label}" Margin="0,10,0,6"/>
-                <ComboBox x:Name="DlssScalingMotion" SelectedIndex="1" SelectionChanged="DlssChanged"
-                          AutomationProperties.Name="DLSS and DLAA scaling motion"
-                          ToolTip="Auto uses optical flow. Zero vectors skips optical flow for scaling but can increase ghosting.">
-                  <ComboBoxItem Content="Auto"/>
-                  <ComboBoxItem Content="Optical flow"/>
-                  <ComboBoxItem Content="Zero vectors"/>
-                </ComboBox>
-                <StackPanel x:Name="DlssResolutionControls">
-                  <TextBlock Text="DLSS processing resolution" Style="{StaticResource Label}" Margin="0,10,0,6"/>
-                  <ComboBox x:Name="DlssTarget" SelectedIndex="0" SelectionChanged="DlssChanged" AutomationProperties.Name="DLSS resolution"
-                            ToolTip="Large targets increase GPU time and memory use. Auto uses DLAA when the preview fits inside the input.">
-                    <ComboBoxItem Content="Auto · Fit preview"/>
-                    <ComboBoxItem Content="1440p · QHD"/>
-                    <ComboBoxItem Content="4K · 2160p"/>
-                    <ComboBoxItem Content="5K · 2880p"/>
-                    <ComboBoxItem Content="6K · 3456p"/>
-                    <ComboBoxItem Content="7K · 4032p"/>
-                    <ComboBoxItem Content="8K · 4320p"/>
-                  </ComboBox>
-                  <TextBlock Text="DLSS input pre-scale" Style="{StaticResource Label}" Margin="0,10,0,6"/>
-                  <ComboBox x:Name="DlssPrescale" SelectionChanged="DlssChanged" MaxDropDownHeight="300"
-                            AutomationProperties.Name="DLSS input pre-scale"
-                            ToolTip="Reduce the input before reconstruction. Smaller inputs can lose detail. Recording and DLAA are unaffected."/>
-                  <TextBlock Text="DLSS quality hint" Style="{StaticResource Label}" Margin="0,10,0,6"/>
-                  <ComboBox x:Name="DlssQuality" SelectedIndex="0" SelectionChanged="DlssChanged" AutomationProperties.Name="DLSS quality hint"
-                            ToolTip="Requests an NVIDIA quality mode. The captured input resolution stays fixed.">
-                    <ComboBoxItem Content="Quality"/>
-                    <ComboBoxItem Content="Balanced"/>
-                    <ComboBoxItem Content="Performance"/>
-                    <ComboBoxItem Content="Ultra Performance"/>
-                  </ComboBox>
-                </StackPanel>
-              </StackPanel>
-              <TextBlock x:Name="RtxVideoHint" Visibility="Collapsed" Foreground="{DynamicResource Muted}" FontSize="11"
-                         TextWrapping="Wrap" Margin="0,6,0,0"/>
-              <StackPanel x:Name="EffectStrengthControls" Visibility="Collapsed" Margin="0,10,0,0">
-                <Grid Margin="0,0,0,5">
-                  <TextBlock Text="AI effect strength" Style="{StaticResource Label}" Margin="0"/>
-                  <TextBlock x:Name="EffectStrengthValue" Text="100%" Foreground="{DynamicResource Accent}" FontSize="11"
-                             FontWeight="SemiBold" HorizontalAlignment="Right"/>
-                </Grid>
-                <Slider x:Name="EffectStrength" Minimum="0" Maximum="1" Value="1" SmallChange="0.05"
-                        AutomationProperties.Name="AI effect strength" ValueChanged="EffectStrengthChanged"
-                        ToolTip="Mix the processed image with the source. Lower this to soften halos and flicker. The model still runs."/>
-              </StackPanel>
-              <Grid Margin="0,12,0,5">
-                <TextBlock Text="Preview sharpness" Style="{StaticResource Label}" Margin="0"/>
-                <TextBlock x:Name="SharpnessValue" Text="25%" Foreground="{DynamicResource Accent}" FontSize="11"
-                           FontWeight="SemiBold" HorizontalAlignment="Right"/>
-              </Grid>
-              <Slider x:Name="Sharpness" Minimum="0" Maximum="1" Value="0.25" ValueChanged="SharpnessChanged" SmallChange="0.05"
-                      AutomationProperties.Name="Preview sharpness" ToolTip="GPU sharpening on the preview only."/>
-              <Border Background="{DynamicResource InsetBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
-                      CornerRadius="12" Padding="10" Margin="0,12,0,0">
-                <StackPanel>
-                  <CheckBox x:Name="AiVideoToggle" Content="AI Video Super Resolution" IsChecked="False" Checked="AiVideoChanged" Unchecked="AiVideoChanged"
-                            ToolTip="Optional NVIDIA RTX Video filter for finished capture video. Requires a supported RTX GPU. Preview only."/>
-                  <TextBlock x:Name="AiVideoHint" Text="Off · uses the selected preview filter" Foreground="{DynamicResource Muted}"
-                             FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0"/>
-                  <StackPanel x:Name="AiVideoControls" IsEnabled="False" Margin="0,9,0,0"
-                              Visibility="{Binding IsChecked, ElementName=AiVideoToggle, Converter={StaticResource ShowWhenEnabled}}">
-                    <TextBlock Text="RTX Video model" Style="{StaticResource Label}"/>
-                    <ComboBox x:Name="AiModel" SelectedIndex="0" SelectionChanged="AiVideoChanged"
-                              AutomationProperties.Name="RTX Video model" Margin="0,0,0,9">
-                      <ComboBoxItem Content="Standard · General video"/>
-                      <ComboBoxItem Content="High bitrate · Clean HDMI"/>
-                      <ComboBoxItem Content="Streaming · Compressed video"/>
-                      <ComboBoxItem Content="Deblur · Native resolution"/>
-                      <ComboBoxItem Content="Denoise · Native resolution"/>
-                    </ComboBox>
-                    <TextBlock x:Name="AiResolutionLabel" Text="AI output resolution" Style="{StaticResource Label}"/>
-                    <ComboBox x:Name="AiVideoResolution" SelectedIndex="0" SelectionChanged="AiVideoChanged" AutomationProperties.Name="AI output resolution">
-                      <ComboBoxItem Content="Auto · Fit preview"/><ComboBoxItem Content="720p · HD"/>
-                      <ComboBoxItem Content="1080p · Full HD"/><ComboBoxItem Content="1440p · QHD"/><ComboBoxItem Content="4K · Ultra HD"/>
-                      <ComboBoxItem Content="5K · 2880p"/><ComboBoxItem Content="6K · 3456p"/>
-                      <ComboBoxItem Content="7K · 4032p"/><ComboBoxItem Content="8K · 4320p"/>
-                    </ComboBox>
-                    <StackPanel x:Name="AiInputOptions">
-                      <CheckBox x:Name="SmartSr" Content="Smart SR · Detect render size" Margin="0,9,0,0"
-                                Checked="AiVideoChanged" Unchecked="AiVideoChanged"
-                                ToolTip="Experimental. Look for an enlarged 16:9 signal before RTX Video. Replaces manual pre-scale with automatic detection."/>
-                      <TextBlock Text="RTX input pre-scale" Style="{StaticResource Label}" Margin="0,9,0,6"/>
-                      <ComboBox x:Name="AiPrescale" SelectionChanged="AiVideoChanged" MaxDropDownHeight="300"
-                                AutomationProperties.Name="RTX input pre-scale" ToolTip="Optional input reduction. Leave off for maximum detail."/>
-                    </StackPanel>
-                    <TextBlock Text="AI quality" Style="{StaticResource Label}" Margin="0,9,0,6"/>
-                    <ComboBox x:Name="StreamingQuality" SelectedIndex="0" SelectionChanged="AiVideoChanged"
-                              Visibility="Collapsed" AutomationProperties.Name="Streaming quality">
-                      <ComboBoxItem Content="Balanced"/><ComboBoxItem Content="Ultra"/>
-                    </ComboBox>
-                    <ComboBox x:Name="AiVideoQuality" SelectedIndex="2" SelectionChanged="AiVideoChanged" AutomationProperties.Name="AI quality">
-                      <ComboBoxItem Content="Performance"/><ComboBoxItem Content="Balanced"/><ComboBoxItem Content="High"/>
-                      <ComboBoxItem Content="Ultra · Maximum quality"/>
-                    </ComboBox>
-                    <StackPanel x:Name="SecondPassOptions">
-                      <TextBlock Text="Second RTX pass" Style="{StaticResource Label}" Margin="0,9,0,6"/>
-                      <ComboBox x:Name="SecondResolution" SelectedIndex="0" SelectionChanged="AiVideoChanged"
-                                AutomationProperties.Name="Second RTX pass resolution"
-                                ToolTip="Select a larger target than the first pass. Requires additional GPU time and memory.">
-                        <ComboBoxItem Content="Off"/><ComboBoxItem Content="1440p · QHD"/>
-                        <ComboBoxItem Content="4K · Ultra HD"/><ComboBoxItem Content="5K · 2880p"/>
-                        <ComboBoxItem Content="6K · 3456p"/><ComboBoxItem Content="7K · 4032p"/><ComboBoxItem Content="8K · 4320p"/>
-                      </ComboBox>
-                      <ComboBox x:Name="SecondModel" Visibility="Collapsed" SelectedIndex="1" SelectionChanged="AiVideoChanged"
-                                Margin="0,8,0,0" AutomationProperties.Name="Second RTX pass model and quality">
-                        <ComboBoxItem Content="High bitrate · Performance"/><ComboBoxItem Content="High bitrate · Balanced"/>
-                        <ComboBoxItem Content="High bitrate · High"/><ComboBoxItem Content="High bitrate · Ultra"/>
-                        <ComboBoxItem Content="Streaming · Balanced"/><ComboBoxItem Content="Streaming · Ultra"/>
-                      </ComboBox>
-                    </StackPanel>
-                  </StackPanel>
-                </StackPanel>
-              </Border>
+              </Expander>
             </StackPanel>
           </Border>
 

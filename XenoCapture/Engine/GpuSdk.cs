@@ -55,6 +55,16 @@ internal static class GpuSdk
 
     internal static FileStream OpenVerifiedDll(string path, string expected, long maximumBytes = 64 * 1024 * 1024)
     {
+        // The native loader reopens the path. Reject redirected components and
+        // package subdirectories before hashing or passing that path to Windows.
+        var component = new FileInfo(path);
+        if (component.LinkTarget != null)
+            throw new InvalidDataException("Linked GPU components are unsupported.");
+        for (var dir = component.Directory; dir != null; dir = dir.Parent)
+        {
+            if (dir.LinkTarget != null)
+                throw new InvalidDataException("Linked GPU directories are unsupported.");
+        }
         // Keep the verified file open without write/delete sharing while it is loaded.
         var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         try

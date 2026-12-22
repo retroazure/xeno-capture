@@ -177,6 +177,21 @@ public partial class MainWindow
             main.Show();
             await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             Capture("dark");
+            string originalSettings = main.DiagnosticSettingsJson;
+            Require(main.FullscreenDisplay.IsVisible && main.PreviewFrameGeneration.IsVisible &&
+                main.PreviewUpscaling.IsVisible && main.VfgSetupButton.IsVisible &&
+                !main.DuplicateFrames.IsVisible && !main.Sharpness.IsVisible, "Unexpected initial output controls.");
+            main.MotionGroup.IsExpanded = true;
+            main.PictureGroup.IsExpanded = true;
+            main.UpdateLayout();
+            Require(main.DuplicateFrames.IsVisible && main.Sharpness.IsVisible && main.RestoreHud.IsVisible &&
+                main.SourcePacingToggle.IsVisible, "Advanced playback options are unreachable.");
+            main.SettingsScroll.ScrollToVerticalOffset(main.MotionGroup.TranslatePoint(new Point(), main.SettingsScroll).Y);
+            Capture("motion");
+            main.MotionGroup.IsExpanded = main.PictureGroup.IsExpanded = false;
+            main.SettingsScroll.ScrollToHome();
+            main.UpdateLayout();
+            Require(originalSettings == main.DiagnosticSettingsJson, "Expanding controls changed playback settings.");
             SwitchTheme();
             Require(main.lightTheme && main.ThemeAction.Text == "Dark mode", "The light-mode toggle did not update.");
             Require(((SolidColorBrush)main.Background).Color == Color.FromRgb(242, 242, 246), "The light palette did not reach the window.");
@@ -190,7 +205,16 @@ public partial class MainWindow
             var imported = ReadPreferences(current, legacy);
             Require(imported is { LightTheme: false, Video: "fixture-video", Resolution: 2, Bitrate: 3 },
                 "Legacy settings did not carry over with the dark default.");
-            System.IO.File.WriteAllText(current, main.DiagnosticSettingsJson);
+            main.preferenceFile = current;
+            main.SaveSettings();
+            main.SaveSettings();
+            Require(!System.IO.File.Exists(current) && main.saveTimer.IsEnabled, "An edit blocked on a settings write.");
+            await Task.Delay(500);
+            Require(!main.saveTimer.IsEnabled && System.IO.File.Exists(current), "Deferred settings did not flush.");
+            main.SaveSettings();
+            main.FlushSettings();
+            Require(!main.saveTimer.IsEnabled, "Closing left a pending preference write.");
+            main.preferenceFile = null;
             var saved = ReadPreferences(current, legacy);
             Require(saved is { LightTheme: true }, "The saved theme did not round-trip.");
             SwitchTheme();

@@ -59,8 +59,12 @@ internal static class CappedGameDiagnostics
             using var first = FrameGenerationDiagnostics.Pattern(0);
             using var second = FrameGenerationDiagnostics.Pattern(0);
             Require(second.IsExactVideoRepeatOf(first), "Identical frames were missed.");
-            second.Bytes[0] ^= 1;
-            Require(!second.IsExactVideoRepeatOf(first), "A one-pixel change was missed.");
+            foreach (int index in new[] { 0, second.Length / 2 + second.Width * 2, second.Length - 1 })
+            {
+                second.Bytes[index] ^= 1;
+                Require(!second.IsExactVideoRepeatOf(first), "A one-pixel change was missed.");
+                second.Bytes[index] ^= 1;
+            }
             Require(main.DuplicateFrames.Items.Count == 4 && main.DuplicateFrames.SelectedIndex == (int)DuplicateMode.Automatic,
                 "Unexpected duplicate removal defaults.");
             main.DiagnosticApplySettingsJson(JsonSerializer.Serialize(new { Folder = folder, Resolution = 0,

@@ -42,6 +42,7 @@ public partial class MainWindow : Window
     internal MainWindow(bool useDemo, bool discoverHardware, Func<CaptureDevice, VideoMode?, CaptureStream>? factory)
     {
         this.discoverHardware = discoverHardware;
+        preferenceFile = discoverHardware ? SettingsPath : null;
         captureFactory = factory ?? ((device, mode) => new CaptureStream(device, mode, nativeVideo: true));
         InitializeComponent();
         string[] sizes = ["Off · Original input", "720p", "900p", "1080p", "1440p"];
@@ -67,6 +68,7 @@ public partial class MainWindow : Window
         activePreview = embeddedPreview;
         UpdateUpscalingStatus();
         metricsTimer.Tick += UpdateMetrics;
+        saveTimer.Tick += (_, _) => FlushSettings();
         metricsTimer.Start();
         Loaded += async (_, _) =>
         {

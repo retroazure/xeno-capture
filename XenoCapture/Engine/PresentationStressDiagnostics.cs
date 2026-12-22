@@ -577,7 +577,7 @@ internal static class PresentationStressDiagnostics
                 fps = intervals.Length * 1000 / intervals.Sum(), p99 = intervals[(int)(intervals.Length * .99)],
                 gapsOver25 = intervals.Count(g => g > 25), maxGapMs = intervals[^1],
                 accepted = times.Length, repeatedFrames, generatedFrames, host.FrameGenerationStatus, host.FrameWaitTimeouts,
-                preparingFrames, host.DlssActive, host.AiVideoStatus, reasons = repeatDetails, fastTurns,
+                preparingFrames, host.DlssActive, host.AiVideoStatus, host.GenerationStatusFormats, reasons = repeatDetails, fastTurns,
                 panPairs = Interlocked.Read(ref host.VerifiedPanPairs) - startPans };
         }
         finally { await main.DiagnosticClose().WaitAsync(TimeSpan.FromSeconds(8)); }

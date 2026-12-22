@@ -103,7 +103,38 @@ internal sealed class Packet : IDisposable
         return previous != null && !Audio && !previous.Audio && !ReferenceEquals(storage, previous.storage)
             && Width == previous.Width && Height == previous.Height && Layout == previous.Layout
             && Length == previous.Length && FullRange == previous.FullRange && Bt601 == previous.Bt601
-            && Bytes.AsSpan(0, Length).SequenceEqual(previous.Bytes.AsSpan(0, previous.Length));
+            && SamePixels(Bytes.AsSpan(0, Length), previous.Bytes.AsSpan(0, Length));
+    }
+
+    bool SamePixels(ReadOnlySpan<byte> current, ReadOnlySpan<byte> prior)
+    {
+        // Letterboxing and static HUDs can leave megabytes unchanged above the action.
+        // Probe the middle of the picture first. Only a full match can discard a frame.
+        if (Length >= 4096)
+        {
+            int middle = Layout == PixelLayout.Nv12 ? Length / 3 : Length / 2;
+            int row = Layout == PixelLayout.Nv12 ? Width : Width * 4;
+            int center = middle + row / 2;
+            if ((uint)center <= (uint)(Length - 64) &&
+                !current.Slice(center, 64).SequenceEqual(prior.Slice(center, 64))) return false;
+        }
+        return current.SequenceEqual(prior);
+    }
+
+    internal void ValidateVideoBuffer()
+    {
+        // The native upload consumes tightly packed planes. The pooled array can
+        // be larger than the valid payload and must never be used as its bound.
+        if (Audio || Width is <= 0 or > 16384 || Height is <= 0 or > 16384)
+            throw new ArgumentException("Invalid video dimensions or packet type.");
+        int pixels = Width * Height;
+        int required = Layout switch
+        {
+            PixelLayout.Bgr32 => pixels * 4,
+            PixelLayout.Nv12 when ((Width | Height) & 1) == 0 => pixels + pixels / 2,
+            _ => throw new ArgumentException("Invalid video layout or chroma dimensions.")
+        };
+        if (Length < required) throw new ArgumentException("Incomplete video frame.");
     }
     public Packet Retain()
     {

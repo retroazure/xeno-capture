@@ -151,12 +151,25 @@ public partial class MainWindow
             SteadyFullscreenPacing: SelectedSteadyFullscreenPacing);
     }
 
+    // Apply controls immediately, then commit a burst of edits in one atomic write.
+    // The closing handler flushes synchronously before releasing the UI.
+    readonly System.Windows.Threading.DispatcherTimer saveTimer = new() { Interval = TimeSpan.FromMilliseconds(300) };
+    string? preferenceFile;
+
     void SaveSettings()
     {
-        if (!discoverHardware) return;
+        if (preferenceFile == null || closing) return;
+        saveTimer.Stop();
+        saveTimer.Start();
+    }
+
+    void FlushSettings()
+    {
+        saveTimer.Stop();
+        if (preferenceFile == null) return;
         try
         {
-            string directory = Path.GetDirectoryName(SettingsPath)!;
+            string directory = Path.GetDirectoryName(preferenceFile)!;
             Directory.CreateDirectory(directory);
             string temporary = Path.Combine(directory, Path.GetRandomFileName());
             bool created = false;
@@ -167,7 +180,7 @@ public partial class MainWindow
                     created = true;
                     JsonSerializer.Serialize(file, CurrentPreferences());
                 }
-                File.Move(temporary, SettingsPath, overwrite: true);
+                File.Move(temporary, preferenceFile, overwrite: true);
                 created = false;
             }
             finally { if (created) File.Delete(temporary); }

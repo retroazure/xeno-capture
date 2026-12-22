@@ -13,7 +13,11 @@ Choose a monitor under Output > Fullscreen display, then press Fullscreen or F11
 Move the pointer to the top center to reveal window controls.
 To exit fullscreen, use the top center, top-right corner, Esc or F11.
 If the main window is on another monitor, click Exit fullscreen there.
-Smooth jagged edges in fullscreen is on by default under Output.
+Open Motion & sync for duplicate removal, display sync and generation tuning.
+Open Picture & HUD for sharpness, fullscreen edge smoothing and HUD protection.
+Smoothing is on by default. DLSS and DLAA add Model & motion controls.
+With AI Video enabled, open RTX tuning for pre-scaling and a second pass
+when the selected model supports them.
 Use Feedback in the top bar to control animations, including the fullscreen pop, and interface sounds.
 New recordings use the Xeno Capture folder in place of the old default folder.
 

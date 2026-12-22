@@ -251,6 +251,7 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         bool FullRange = false, bool Bt601 = false, long ContentRevision = 0, Com? RtxInput = null);
     ImageSource UploadFrame(Packet frame)
     {
+        frame.ValidateVideoBuffer();
         if (aiVideoSettings.SmartActive) smartResolution.Observe(frame);
         if (frame.Width != inputWidth || frame.Height != inputHeight || frame.Layout != layout || image == null)
         {
