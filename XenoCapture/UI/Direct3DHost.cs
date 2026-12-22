@@ -42,11 +42,24 @@ internal sealed partial class Direct3DHost : HwndHost
         get => (FrameGenerationMode)Volatile.Read(ref generationMode);
         set { lock (gate) { if (!stopping) { Volatile.Write(ref generationMode, (int)value); Volatile.Write(ref frameGenerationStatus, FrameGenerationPolicy.WaitingStatus(value)); signal.Set(); } } }
     }
-    int capped30Game; long skippedCaptureDuplicates;
-    public bool Capped30Game
+    volatile DuplicateMode duplicates = DuplicateMode.Automatic;
+    long skippedCaptureDuplicates;
+    long? halfRateTime;
+    (int Width, int Height, PixelLayout Layout) halfRateFormat;
+    internal DuplicateMode Duplicates
     {
-        get => Volatile.Read(ref capped30Game)!=0;
-        set { lock (gate) { if (!stopping) { Volatile.Write(ref capped30Game,value ? 1:0); signal.Set(); } } }
+        get => duplicates;
+        set
+        {
+            lock (gate)
+            {
+                if (stopping || duplicates == value) return;
+                duplicates = value;
+                halfRateTime = null;
+                cadence.Reset();
+                signal.Set();
+            }
+        }
     }
     public long SkippedCaptureDuplicates => Interlocked.Read(ref skippedCaptureDuplicates);
     public string FrameGenerationStatus => Volatile.Read(ref frameGenerationStatus);
@@ -150,6 +163,7 @@ internal sealed partial class Direct3DHost : HwndHost
         latest?.Dispose();
         latest = null;
         cadence.Reset();
+        halfRateTime = null;
     }
     public double Sharpness { get => Volatile.Read(ref sharpness); set => Volatile.Write(ref sharpness, value); }
     readonly PreviewRendererHandoff? handoff;
@@ -245,10 +259,31 @@ internal sealed partial class Direct3DHost : HwndHost
         lock (gate)
         {
             if (stopping || !active || fullscreenDock != null) return;
-            if (FrameGeneration is not (FrameGenerationMode.Off or FrameGenerationMode.RecoverGaps)) cadence.Observe(frame);
+            // A running interpolator makes this decision against its last distinct
+            // image, so it can recover the phase after a stretched game frame.
+            bool halfRate = duplicates is (DuplicateMode.HalfRate or DuplicateMode.OriginalsOnly)
+                && FrameGenerationPolicy.Is60Hz(frame.Duration)
+                && (FrameGeneration == FrameGenerationMode.Off || EffectiveFrameGenerationMultiplier == 0);
+            if (halfRate)
+            {
+                var format = (frame.Width, frame.Height, frame.Layout);
+                // Use capture timestamps so a missing input slot never costs another frame.
+                if (halfRateFormat == format && halfRateTime is long previous &&
+                    FrameGenerationPolicy.IsHalfRateIntermediate(frame.Time, previous, frame.Duration))
+                {
+                    Interlocked.Increment(ref skippedCaptureDuplicates);
+                    return;
+                }
+                halfRateTime = frame.Time;
+                halfRateFormat = format;
+            }
+            else halfRateTime = null;
+            if (duplicates == DuplicateMode.Automatic &&
+                FrameGeneration is not (FrameGenerationMode.Off or FrameGenerationMode.RecoverGaps)) cadence.Observe(frame);
             bool wake = latest == null || waitingForSourcePacing;
             latest?.Dispose();
             latest = frame.Retain();
+            if (halfRate && FrameGeneration == FrameGenerationMode.Off) latest.Duration *= 2;
             latestArrival = Clock.Now;
             if (wake) signal.Set();
         }

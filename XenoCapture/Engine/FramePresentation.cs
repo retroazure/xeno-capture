@@ -226,13 +226,10 @@ internal static class FrameGenerationPolicy
     }
     internal static bool CanGenerate(long period, double refreshHz, int width, int height, int multiplier) =>
         multiplier is >= 2 and <= MaximumMultiplier && period >= 80_000 && period <= 700_000 && refreshHz > 1 && 10_000_000.0 * multiplier / period <= refreshHz + Math.Max(1.1, refreshHz * .01) && width > 0 && height > 0 && (long)width * height <= 1920L * 1080;
-    internal static long Content30Period(long capturePeriod)
-    {
-        if (capturePeriod <= 0 || capturePeriod > 700_000) return 333333;
-        int repeats = Math.Clamp((int)Math.Round(333333.0 / capturePeriod),1,8);
-        long period = capturePeriod * repeats;
-        return Math.Abs(period - 333333) <= 5000 ? period : 333333;
-    }
+    internal static bool Is60Hz(long period) => period is >= 160_000 and <= 175_000;
+    internal static long Content30Period(long period) => Is60Hz(period) ? period * 2 : period;
+    internal static bool IsHalfRateIntermediate(long time, long previous, long duration) =>
+        Is60Hz(duration) && time > previous && time - previous < duration * 3 / 2;
     internal static long CadenceLead(long period, int multiplier, double analysisMs)
     {
         // Leave room for the measured work and a small wake-up margin. Bound

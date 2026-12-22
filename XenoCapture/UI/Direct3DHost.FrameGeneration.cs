@@ -263,7 +263,8 @@ internal sealed partial class Direct3DHost
             Renderer.Repair = host.Repair;
             long span = packet.Time - Renderer.CachedFrame.Time;
             bool checkPan = multiplier == 3 && previousMode is (FrameGenerationMode.Adaptive3x or FrameGenerationMode.Auto);
-            if (!Renderer.PrepareInterpolation(packet, contentFramePeriod, true, checkPan))
+            if (!Renderer.PrepareInterpolation(packet, contentFramePeriod, duplicates != DuplicateMode.Off, checkPan,
+                forceHalfRate: duplicates == DuplicateMode.HalfRate))
             {
                 Volatile.Write(ref host.frameGenerationActive, false);
                 SetFrameGenerationStatus(Renderer.FrameGenerationFailure ?? "Unavailable");
@@ -274,10 +275,11 @@ internal sealed partial class Direct3DHost
             else if (Renderer.VerifiedPan != default) Interlocked.Increment(ref host.VerifiedPanPairs);
 
             smoothHalfRate = FrameGenerationPolicy.IsSmooth(previousMode) &&
-                packet.Duration is >= 160_000 and <= 175_000 && Math.Abs(contentFramePeriod - 2 * packet.Duration) <= 5_000;
+                FrameGenerationPolicy.Is60Hz(packet.Duration) && Math.Abs(contentFramePeriod - 2 * packet.Duration) <= 5_000;
             extraSmoothPhase = smoothHalfRate && Renderer.HasInterpolationPair && Renderer.CanGenerateMidpoint
                 && FrameGenerationPolicy.PromoteSmoothPair(packet.Duration, contentFramePeriod, span);
-            string content = smoothHalfRate ? "Smooth · " : force30Fps ? "30 FPS game · " : "";
+            string content = smoothHalfRate ? "Smooth · " : duplicates == DuplicateMode.HalfRate &&
+                FrameGenerationPolicy.Is60Hz(packet.Duration) ? "30 FPS game · " : "";
             string limit = limitedMultiplier != 0 ? $"{selectedMultiplier}× limited by presentation · " : "";
             string detail = Renderer.FrameGenerationDetail;
             if (Renderer.UseVfg)

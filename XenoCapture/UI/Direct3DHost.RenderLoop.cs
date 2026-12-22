@@ -20,8 +20,7 @@ internal sealed partial class Direct3DHost
         D3DPreview Renderer => preview!; // Draw paths run only with an attached preview.
 
         FrameGenerationMode previousMode = FrameGenerationMode.Off;
-        bool force30Fps;
-        bool previousForce30Fps;
+        DuplicateMode duplicates, previousDuplicates;
         int multiplier = 2;
         string? timingFailure;
         long viewportWaitLimit;
@@ -75,6 +74,7 @@ internal sealed partial class Direct3DHost
             }
             finally
             {
+                ClearSourceHistory();
                 try { ReleaseRenderer(error == null && !host.releaseOnStop); }
                 catch (Exception ex)
                 {
@@ -119,7 +119,7 @@ internal sealed partial class Direct3DHost
             {
                 var requested = host.FrameGeneration;
                 multiplier = FrameGenerationPolicy.Multiplier(requested);
-                force30Fps = host.Capped30Game;
+                duplicates = host.Duplicates;
                 var prediction = new PredictionMode(FrameGenerationPolicy.PredictiveTarget(requested),
                     requested == FrameGenerationMode.RecoverGaps);
 
@@ -203,7 +203,8 @@ internal sealed partial class Direct3DHost
         {
             timingFailure = null;
             previousMode = requested;
-            previousForce30Fps = force30Fps;
+            previousDuplicates = duplicates;
+            ClearSourceHistory();
             cadenceDue = 0;
             interpolationStep = 0;
             cadenceScheduledPeriod = 0;
@@ -220,12 +221,12 @@ internal sealed partial class Direct3DHost
 
         void UpdateFrameGenerationMode(FrameGenerationMode requested)
         {
-            if (requested == previousMode && force30Fps == previousForce30Fps) return;
+            if (requested == previousMode && duplicates == previousDuplicates) return;
 
             // VFG changes the multiplier on the next pair. Retain the registered
             // CUDA textures and models when only the phase count changes.
             bool keepVfg = FrameGenerationPolicy.UsesVfg(requested) && FrameGenerationPolicy.UsesVfg(previousMode)
-                && force30Fps == previousForce30Fps && Renderer.VfgFailure == null;
+                && duplicates == previousDuplicates && Renderer.VfgFailure == null;
             if (!keepVfg && (Renderer.HasInterpolationFrame || requested != previousMode))
                 Renderer.ResetInterpolation();
             ResetFrameSchedule(requested);
@@ -436,12 +437,15 @@ internal sealed partial class Direct3DHost
                 Volatile.Write(ref host.frameGenerationStatus, text);
         }
 
-        long GetContentPeriod(long capturePeriod) => force30Fps
-            ? FrameGenerationPolicy.Content30Period(capturePeriod)
-            : host.cadence.Period(capturePeriod);
+        long GetContentPeriod(long capturePeriod) => duplicates switch
+        {
+            DuplicateMode.Automatic => host.cadence.Period(capturePeriod),
+            DuplicateMode.HalfRate => FrameGenerationPolicy.Content30Period(capturePeriod),
+            _ => capturePeriod
+        };
 
         bool IsCurrentMode(FrameGenerationMode requested) =>
-            host.FrameGeneration == requested && host.Capped30Game == force30Fps;
+            host.FrameGeneration == requested && host.Duplicates == duplicates;
 
         void RenderFullscreenExit(FullscreenDockMotion docking)
         {

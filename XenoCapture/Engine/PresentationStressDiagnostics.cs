@@ -150,7 +150,9 @@ internal static class PresentationStressDiagnostics
                         Thread.Sleep(25);
                         newest = Submit(host, 2);
                     };
-                    Submit(host);
+                    // This must differ from the burst test's last frame so the
+                    // automatic duplicate filter actually reaches the draw hook.
+                    Submit(host, 3);
                     await WaitFor(() => Interlocked.Read(ref firstAfterDraw) != 0 || failure != null);
                     if (failure != null) throw failure;
                     if (Interlocked.Read(ref firstAfterDraw) != newest)
@@ -524,7 +526,13 @@ internal static class PresentationStressDiagnostics
                 if (args.Contains("--fixed-qhd")) main.DlssTarget.SelectedIndex = 1;
                 long before = main.DiagnosticPresented;
                 main.DiagnosticSelectUpscaler(PreviewUpscaler.Dlss);
-                await WaitFor(() => host.DlssActive);
+                var startup = Stopwatch.StartNew();
+                while (!host.DlssActive)
+                {
+                    if (host.DlssFallbackReason != null || startup.ElapsedMilliseconds > 30000)
+                        throw new InvalidOperationException($"DLSS startup failed after {startup.ElapsedMilliseconds} ms. {host.DlssStatus} {host.DlssFallbackReason}");
+                    await Task.Delay(10);
+                }
                 preparingFrames = (int)(main.DiagnosticPresented - before);
             }
             if (vfg) await WaitFor(() => host.FrameGenerationStatus.Contains("NVIDIA VFG"));

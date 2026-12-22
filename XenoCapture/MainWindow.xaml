@@ -355,8 +355,15 @@
                               Checked="FrameRepairChanged" Unchecked="FrameRepairChanged"
                               ToolTip="Keep the lower middle of the picture at source cadence, including the background."/>
                   </StackPanel>
-                  <CheckBox x:Name="Capped30GameToggle" Content="Force 30 FPS game cadence" Checked="Capped30GameChanged" Unchecked="Capped30GameChanged"
-                            Margin="0,9,0,0" ToolTip="Use when automatic 30 FPS detection is unreliable. Applies to Adaptive modes."/>
+                  <TextBlock Text="Remove duplicate frames" Style="{StaticResource Label}" Margin="0,10,0,6"/>
+                  <ComboBox x:Name="DuplicateFrames" SelectedIndex="1" SelectionChanged="DuplicateFramesChanged"
+                            AutomationProperties.Name="Remove duplicate frames"
+                            ToolTip="Preview only. Automatic keeps distinct frames. The 60 → 30 modes halve 60 Hz input even when every frame is different. Original frames only pauses generation.">
+                    <ComboBoxItem Content="Off"/>
+                    <ComboBoxItem Content="Automatic"/>
+                    <ComboBoxItem Content="60 → 30 FPS"/>
+                    <ComboBoxItem Content="60 → 30 FPS · Original frames only"/>
+                  </ComboBox>
                   <CheckBox x:Name="SourcePacingToggle" Content="Sync preview to display" IsChecked="True" Margin="0,9,0,0"
                             Checked="SourcePacingChanged" Unchecked="SourcePacingChanged"
                             ToolTip="Synchronize preview presentation to the display refresh. With frame generation off, early frames may wait briefly to even out their spacing."/>

@@ -9,6 +9,7 @@ internal sealed class FrameGenerationTestSource(int framesPerSecond = 30, int ga
     FrameDeadlineWaiter? timer; bool disposed; volatile bool stopping;
     long next, origin, frames, uniqueFrames, lastGameIndex, heldGameIndex, nextSlot;
     int holdMotion, pauseFrames; bool holding;
+    internal volatile bool NativeRate;
     internal bool HoldMotion { get => Volatile.Read(ref holdMotion)!=0; set => Volatile.Write(ref holdMotion,value ? 1:0); }
     internal bool PauseFrames { get => Volatile.Read(ref pauseFrames)!=0; set => Volatile.Write(ref pauseFrames,value ? 1:0); }
     internal long UniqueFrames => Interlocked.Read(ref uniqueFrames);
@@ -25,7 +26,7 @@ internal sealed class FrameGenerationTestSource(int framesPerSecond = 30, int ga
         // Repeat one additional transport frame every eight game frames.
         long slot = index - 1;
         if (stretchPairs) slot -= (slot + 1) / 17;
-        long gameIndex=gameFramesPerSecond>0 ? slot*gameFramesPerSecond/framesPerSecond+1 : index;
+        long gameIndex=gameFramesPerSecond>0 && !NativeRate ? slot*gameFramesPerSecond/framesPerSecond+1 : index;
         if (HoldMotion) { if (!holding) heldGameIndex=gameIndex; gameIndex=heldGameIndex; holding=true; } else holding=false;
         if (gameIndex!=lastGameIndex) Interlocked.Increment(ref uniqueFrames); lastGameIndex=gameIndex;
         var packet = FrameGenerationDiagnostics.Pattern((int)(gameIndex * 16 % width), width, height);

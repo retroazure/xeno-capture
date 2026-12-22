@@ -8,6 +8,8 @@ internal sealed unsafe partial class D3DPreview
     readonly record struct AiStatusSize(int Width, int Height, int Quality, int SmartHeight);
     SmartResolution smartResolution;
     internal int SmartHeight => smartResolution.Height;
+    internal bool SourceEffectsPreparing => DlssPreparing ||
+        (AiVideo.Enabled && (loadingEffect != null || loadingSecond != null || openingDlss != null));
 
     AiVideoSettings aiVideoSettings = AiVideoSettings.Off;
     AiStatusSize? previousAiStatusSize;

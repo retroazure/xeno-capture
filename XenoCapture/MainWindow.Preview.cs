@@ -26,7 +26,7 @@ public partial class MainWindow
             LiteGeneration = DlssLite.IsChecked == true,
             SmoothSourcePacing = SelectedSourcePacing,
             SteadyFullscreenPacing = isFullscreen && SelectedSteadyFullscreenPacing,
-            Capped30Game = SelectedCapped30Game,
+            Duplicates = SelectedDuplicates,
             AiVideo = SelectedAiVideo,
             EdgeSmoothing = isFullscreen && FullscreenEdgeSmoothing.IsChecked == true
         };
@@ -89,7 +89,9 @@ public partial class MainWindow
     static double Meter(double v) => v < 0.001 ? 0 : Math.Clamp((20 * Math.Log10(v) + 60) / 60, 0, 1);
     static string Db(double v) => v < 0.001 ? "−∞ dB" : $"{20 * Math.Log10(v):0} dB";
 
-    FrameGenerationMode SelectedFrameGeneration => diagnosticFrameGenerationOverride ??
+    FrameGenerationMode SelectedFrameGeneration => SelectedDuplicates == DuplicateMode.OriginalsOnly
+        ? FrameGenerationMode.Off : ConfiguredFrameGeneration;
+    FrameGenerationMode ConfiguredFrameGeneration => diagnosticFrameGenerationOverride ??
         FrameGenerationPolicy.FromSelection(PreviewFrameGeneration?.SelectedIndex ?? 0);
 
     void FrameGenerationChanged(object sender, SelectionChangedEventArgs e) => ApplyFrameGeneration();
@@ -198,12 +200,15 @@ public partial class MainWindow
         if (fullscreenPreview != null) fullscreenPreview.SteadyFullscreenPacing = SelectedSteadyFullscreenPacing;
         if (IsLoaded) SaveSettings();
     }
-    bool SelectedCapped30Game => Capped30GameToggle?.IsChecked==true;
-    void Capped30GameChanged(object sender,RoutedEventArgs e)
+    DuplicateMode SelectedDuplicates => DuplicateFrames?.SelectedIndex is >= 0 and <= 3
+        ? (DuplicateMode)DuplicateFrames.SelectedIndex : DuplicateMode.Automatic;
+    void DuplicateFramesChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (embeddedPreview!=null) embeddedPreview.Capped30Game=SelectedCapped30Game;
-        if (fullscreenPreview!=null) fullscreenPreview.Capped30Game=SelectedCapped30Game;
-        UpdateUpscalingStatus(); if (IsLoaded) SaveSettings();
+        if (PreviewFrameGeneration == null) return;
+        PreviewFrameGeneration.IsEnabled = SelectedDuplicates != DuplicateMode.OriginalsOnly;
+        if (embeddedPreview != null) embeddedPreview.Duplicates = SelectedDuplicates;
+        if (fullscreenPreview != null) fullscreenPreview.Duplicates = SelectedDuplicates;
+        ApplyFrameGeneration();
     }
     AiVideoSettings SelectedAiVideo
     {
@@ -269,7 +274,9 @@ public partial class MainWindow
     }
     void UpdateUpscalingStatus()
     {
-        if (FrameGenerationHint != null) FrameGenerationHint.Text = SelectedFrameGeneration == FrameGenerationMode.Off
+        if (FrameGenerationHint != null) FrameGenerationHint.Text = SelectedDuplicates == DuplicateMode.OriginalsOnly
+            ? "Generation paused · original frames only"
+            : SelectedFrameGeneration == FrameGenerationMode.Off
             ? (SelectedSourcePacing ? "Off · display sync enabled" : "Off · lowest preview delay")
             : activePreview?.FrameGenerationStatus ?? FrameGenerationPolicy.WaitingStatus(SelectedFrameGeneration);
         bool aiEnabled=SelectedAiVideo.Enabled;

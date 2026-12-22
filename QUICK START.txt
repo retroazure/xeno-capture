@@ -99,7 +99,12 @@ RIFE 2x / 3x uses DirectML. Allow a few seconds for model setup.
 Try Repair screen borders for edge artifacts during camera pans.
 Reduce flicker limits brightness changes in nearly stationary details.
 Check the active engine and FPS. High targets can trigger fallback.
-Leave Force 30 FPS game cadence off for automatic content detection.
+Under Remove duplicate frames, leave Automatic selected for most games.
+With generation off, it skips identical pictures and keeps small changes.
+Off disables duplicate filtering. For a known 30 FPS game captured at
+59.94 or 60 FPS, try 60 → 30 FPS if Automatic misses noisy repeats.
+Original frames only also pauses generation until you switch back.
+Both forced modes halve genuine 60 FPS motion. Recording stays at source rate.
 At 2x, 30 FPS games target 60 FPS and 60 FPS games target 120 FPS.
 The screen must support the target, and the GPU must finish processing
 within that interval. The counter separates shown, generated and input FPS.

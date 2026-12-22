@@ -36,8 +36,9 @@ public partial class MainWindow
         AiVideoResolution.SelectedIndex = Math.Max(0, Array.IndexOf(AiVideoSettings.Heights, height));
         AiVideoQuality.SelectedIndex=Math.Clamp(quality-1,0,3);AiVideoToggle.IsChecked=enabled;
     }
-    internal bool DiagnosticCapped30Game => SelectedCapped30Game;
-    internal void DiagnosticSelectCapped30Game(bool enabled) => Capped30GameToggle.IsChecked=enabled;
+    internal bool DiagnosticCapped30Game => SelectedDuplicates == DuplicateMode.HalfRate;
+    internal void DiagnosticSelectCapped30Game(bool enabled) =>
+        DuplicateFrames.SelectedIndex = (int)(enabled ? DuplicateMode.HalfRate : DuplicateMode.Automatic);
     internal FrameGenerationMode DiagnosticFrameGeneration => SelectedFrameGeneration;
     internal void DiagnosticSetSourcePacing(bool enabled) => SourcePacingToggle.IsChecked = enabled;
     internal void DiagnosticSetSteadyFullscreenPacing(bool enabled) => SteadyFullscreenPacingToggle.IsChecked = enabled;

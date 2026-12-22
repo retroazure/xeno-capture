@@ -1,6 +1,8 @@
 using System;
 using System.Threading;
 namespace XenoCapture.Engine;
+internal enum DuplicateMode { Off, Automatic, HalfRate, OriginalsOnly }
+
 // Called under the preview host gate, before the latest-frame slot can drop a packet.
 // Keeps only 2304 luma samples and seven timing ratios, never a capture-frame backlog.
 internal sealed class FrameCadenceTracker

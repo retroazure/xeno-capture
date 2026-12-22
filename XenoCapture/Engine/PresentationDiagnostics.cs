@@ -15,6 +15,10 @@ internal static class PresentationDiagnostics
         FrameGenerationMode frameGeneration = FrameGenerationMode.Off, bool measureMotion = false)
     {
         using var host = new Direct3DHost(isFullscreen: fullscreenBounds.HasValue) { Active = true, Sharpness = 0.25 };
+        // A hardware throughput check needs a present for every sample even
+        // when the user has left the console on a still menu.
+        if (device != null && !measureMotion && frameGeneration == FrameGenerationMode.Off)
+            host.Duplicates = DuplicateMode.Off;
         if (fullscreenBounds.HasValue)
         {
             host.AiVideo = new(true, 2160, 4);
@@ -70,9 +74,16 @@ internal static class PresentationDiagnostics
             {
                 while (await timer.WaitForNextTickAsync(cancel.Token))
                 {
-                    if (Clock.Now < next) continue; next += 166667; Interlocked.Increment(ref submitted);
+                    if (Clock.Now < next) continue;
+                    next += 166667;
+                    long index = Interlocked.Increment(ref submitted);
                     using var frame = new Packet(1280 * 720 * 3 / 2, false, 1280, 720, PixelLayout.Nv12) { Time = Clock.Now, Duration = 166667 };
-                    Array.Fill(frame.Bytes, (byte)120, 0, 1280 * 720); Array.Fill(frame.Bytes, (byte)128, 1280 * 720, 1280 * 360); host.Submit(frame);
+                    Array.Fill(frame.Bytes, (byte)120, 0, 1280 * 720);
+                    Array.Fill(frame.Bytes, (byte)128, 1280 * 720, 1280 * 360);
+                    // Vary only the last luma pixel. A constant image legitimately
+                    // stops presenting with automatic duplicate removal enabled.
+                    frame.Bytes[1280 * 720 - 1] = (byte)(16 + index % 220);
+                    host.Submit(frame);
                 }
             }
             catch (OperationCanceledException) { }

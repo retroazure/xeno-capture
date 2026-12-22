@@ -17,6 +17,17 @@ internal sealed partial class Direct3DHost
         FullscreenSourceCadence steadyCadence;
         bool sourcePacingTimerUnavailable;
 
+        readonly record struct SourceSettings(long Viewport, long Duration, PreviewUpscaler Upscaler,
+            double Sharpness, AiVideoSettings Ai, DlssSettings Dlss, float Strength, FrameRepair Restore, bool Smoothing);
+        SourceSettings lastSourceSettings;
+        Packet? lastSource;
+
+        void ClearSourceHistory()
+        {
+            lastSource?.Dispose();
+            lastSource = null;
+        }
+
         long predictionDue;
         long predictionEnd;
         long predictionArrival;
@@ -57,6 +68,19 @@ internal sealed partial class Direct3DHost
                 return;
             }
 
+            // Compare only with the last successful present. Keep the full image so
+            // even a one-pixel change outside the cadence sampler reaches the screen.
+            bool automatic = duplicates == DuplicateMode.Automatic && requested == FrameGenerationMode.Off && !entryAnimating;
+            var settings = automatic ? new SourceSettings(Volatile.Read(ref host.viewportChangedAt), frame.Duration,
+                host.Upscaler, host.Sharpness, Renderer.AiVideo, Renderer.Dlss, Renderer.EffectStrength,
+                Renderer.RestoreAreas, Renderer.EdgeSmoothing) : default;
+            if (automatic && settings == lastSourceSettings && frame.IsExactVideoRepeatOf(lastSource))
+            {
+                Interlocked.Increment(ref host.skippedCaptureDuplicates);
+                return;
+            }
+            ClearSourceHistory();
+
             bool steady = useCaptureCadence && steadySource && FullscreenSourceCadence.RefreshInterval(frame.Duration, refreshHz) != 0;
             if (steady) host.DiagnosticSteadySourceDraw?.Invoke();
             long sourceDue = useCaptureCadence
@@ -87,6 +111,11 @@ internal sealed partial class Direct3DHost
             // The capture clock supplies the cadence. Keep the next refresh
             // available for an early capture or a frame recovering a gap.
             bool accepted = Present(new PresentedFrame(shown.Time, shown.Duration));
+            if (accepted && automatic && !Renderer.SourceEffectsPreparing)
+            {
+                lastSource = shown.Retain();
+                lastSourceSettings = settings with { Duration = shown.Duration };
+            }
             if (accepted && (requested == FrameGenerationMode.Off || prediction.RecoveringGaps))
             {
                 uint? presentCount = !useCaptureCadence && host.isFullscreen && paceSource && !entryAnimating

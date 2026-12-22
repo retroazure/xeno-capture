@@ -96,7 +96,8 @@ public partial class MainWindow
         PreviewFrameGeneration.SelectedIndex = FrameGenerationPolicy.SelectionIndex((FrameGenerationMode)settings.Interpolation);
         MotionQualityChoice.SelectedIndex = settings.MotionQuality is >= 0 and <= (int)MotionQuality.MediumLow ? settings.MotionQuality : 0;
         VfgFlowChoice.SelectedIndex = settings.MediumFlowHeight switch { 720 => 1, 864 => 2, 1080 => 3, _ => 0 };
-        Capped30GameToggle.IsChecked = settings.Capped30Game;
+        DuplicateFrames.SelectedIndex = settings.DuplicateFrames is >= 0 and <= 3 ? settings.DuplicateFrames
+            : settings.Capped30Game ? (int)DuplicateMode.HalfRate : (int)DuplicateMode.Automatic;
         SourcePacingToggle.IsChecked = settings.SmoothSourcePacing;
         SteadyFullscreenPacingToggle.IsChecked = settings.SteadyFullscreenPacing;
         AiVideoResolution.SelectedIndex = Math.Max(0, Array.IndexOf(AiVideoSettings.Heights, settings.AiResolution));
@@ -122,7 +123,7 @@ public partial class MainWindow
             Sharpness: Sharpness.Value,
             EffectStrength: EffectStrength.Value,
             Upscaling: (int)(previewBeforePhone?.Upscaler ?? SelectedUpscaler),
-            Interpolation: (int)SelectedFrameGeneration,
+            Interpolation: (int)ConfiguredFrameGeneration,
             MotionQuality: (int)SelectedMotionQuality,
             MediumFlowHeight: SelectedMediumFlow,
             DlssModel: dlss.Model, DlssTarget: dlss.Target, DlssQuality: dlss.Quality,
@@ -134,7 +135,7 @@ public partial class MainWindow
             HudRegions: SelectedHudRegions, RestoreHud: RestoreHud.IsChecked == true,
             SecondHeight: aiVideo.SecondHeight, SecondModel: SecondModel.SelectedIndex,
             DlssScalingMotion: (int)dlss.ScalingMotion, DlssGenerationMotion: (int)dlss.GenerationMotion,
-            Capped30Game: SelectedCapped30Game,
+            DuplicateFrames: (int)SelectedDuplicates,
             AiEnabled: previewBeforePhone?.AiEnabled ?? aiVideo.Enabled,
             AiResolution: aiVideo.OutputHeight,
             AiQuality: aiVideo.Quality,
@@ -187,5 +188,5 @@ public partial class MainWindow
         bool RepairBorders = false, bool ReduceFlicker = false, int AiModel = 0, double EffectStrength = 1, int AiPrescale = 0,
         int SecondHeight = 0, int SecondModel = 1, int HudArea = 0, bool HoldSubtitles = false,
         int MediumFlowHeight = 540, bool AutoHud = false, bool SmartSr = false,
-        int HudRegions = 0, bool RestoreHud = false);
+        int HudRegions = 0, bool RestoreHud = false, int DuplicateFrames = -1);
 }

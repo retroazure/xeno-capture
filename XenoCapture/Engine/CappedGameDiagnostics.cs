@@ -16,12 +16,102 @@ internal static class CappedGameDiagnostics
     static void Require(bool condition,string message) { if (!condition) throw new InvalidOperationException(message); }
     internal static async Task Run(string folder,int cycles=6)
     {
-        Directory.CreateDirectory(folder); var checks=await Task.Run(()=>RunGpu(folder));
+        Directory.CreateDirectory(folder);
+        if (Environment.GetCommandLineArgs().Contains("--duplicates-only"))
+        {
+            await CheckDuplicateOptions(folder);
+            return;
+        }
+        var checks=await Task.Run(()=>RunGpu(folder));
         await File.WriteAllTextAsync(Path.Combine(folder,"gpu-results.json"),JsonSerializer.Serialize(checks,new JsonSerializerOptions { WriteIndented=true }));
         if (Array.IndexOf(Environment.GetCommandLineArgs(), "--gpu-only") < 0)
             foreach (var item in await RunUi(folder,cycles)) checks[item.Key]=item.Value;
         checks["result"]="PASS"; await File.WriteAllTextAsync(Path.Combine(folder,"results.json"),JsonSerializer.Serialize(checks,new JsonSerializerOptions { WriteIndented=true }));
     }
+    static async Task CheckDuplicateOptions(string folder)
+    {
+        var source = new FrameGenerationTestSource(60, 30);
+        var main = new MainWindow(false, false, (_, _) => new CaptureStream(() => source, TimeSpan.FromSeconds(2)))
+            { ShowActivated = false };
+        var checks = new Dictionary<string, object>();
+        main.Show();
+
+        async Task Sample(DuplicateMode mode, bool filtering)
+        {
+            main.DuplicateFrames.SelectedIndex = (int)mode;
+            await Task.Delay(400);
+            var host = main.DiagnosticPreview!;
+            Require(host.Duplicates == mode && !host.FrameGenerationActive, "Unexpected preview mode " + mode);
+            long shown = main.DiagnosticPresented, input = source.Frames, skipped = host.SkippedCaptureDuplicates;
+            await Task.Delay(1100);
+            shown = main.DiagnosticPresented - shown;
+            input = source.Frames - input;
+            skipped = host.SkippedCaptureDuplicates - skipped;
+            string key = mode + (source.NativeRate ? "Native" : "Repeated");
+            checks[key] = new { input, shown, skipped };
+            double target = filtering ? input / 2.0 : input;
+            Require(input > 45 && Math.Abs(shown - target) < 7 && Math.Abs(skipped - (input - target)) < 7,
+                $"{key} received {input}, presented {shown}, skipped {skipped}.");
+        }
+
+        try
+        {
+            using var first = FrameGenerationDiagnostics.Pattern(0);
+            using var second = FrameGenerationDiagnostics.Pattern(0);
+            Require(second.IsExactVideoRepeatOf(first), "Identical frames were missed.");
+            second.Bytes[0] ^= 1;
+            Require(!second.IsExactVideoRepeatOf(first), "A one-pixel change was missed.");
+            Require(main.DuplicateFrames.Items.Count == 4 && main.DuplicateFrames.SelectedIndex == (int)DuplicateMode.Automatic,
+                "Unexpected duplicate removal defaults.");
+            main.DiagnosticApplySettingsJson(JsonSerializer.Serialize(new { Folder = folder, Resolution = 0,
+                Bitrate = 1, Sharpness = .25, Capped30Game = true }));
+            Require(main.DiagnosticCapped30Game, "Legacy forced cadence did not migrate.");
+            main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Off);
+            main.DiagnosticPrepareInput();
+            await main.DiagnosticConnect();
+            await Sample(DuplicateMode.Off, false);
+            await Sample(DuplicateMode.Automatic, true);
+            source.HoldMotion = true;
+            await Task.Delay(200);
+            long frozen = main.DiagnosticPresented;
+            await Task.Delay(250);
+            Require(main.DiagnosticPresented == frozen, "An unchanged picture continued rendering.");
+            main.Sharpness.Value = .65;
+            await Task.Delay(250);
+            Require(main.DiagnosticPresented > frozen, "A still picture ignored a sharpness change.");
+            source.HoldMotion = false;
+            await Sample(DuplicateMode.HalfRate, true);
+            await Sample(DuplicateMode.OriginalsOnly, true);
+            source.NativeRate = true;
+            await main.DiagnosticFullscreen();
+            await Sample(DuplicateMode.Automatic, false);
+            await Sample(DuplicateMode.HalfRate, true);
+            main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Adaptive2x);
+            await Task.Delay(700);
+            Require(main.DiagnosticPreview!.FrameGenerationActive, "Half rate did not allow generation.");
+            await Sample(DuplicateMode.OriginalsOnly, true);
+            string saved = main.DiagnosticSettingsJson;
+            main.DuplicateFrames.SelectedIndex = (int)DuplicateMode.Off;
+            main.DiagnosticApplySettingsJson(saved);
+            Require(!main.PreviewFrameGeneration.IsEnabled && main.DiagnosticFrameGeneration == FrameGenerationMode.Off,
+                "Original frames only did not suspend generation.");
+            await main.DiagnosticRecord(folder);
+            var recorder = main.DiagnosticRecorder ?? throw new InvalidOperationException("Recording did not start.");
+            await Task.Delay(1100);
+            await main.DiagnosticRecord(folder);
+            checks["recorded"] = recorder.VideoSamplesWritten;
+            Require(recorder.VideoSamplesWritten > 48, "Preview filtering reduced the recording rate.");
+            await main.DiagnosticWindowed();
+            main.DuplicateFrames.SelectedIndex = (int)DuplicateMode.Automatic;
+            Require(main.PreviewFrameGeneration.IsEnabled && main.DiagnosticFrameGeneration == FrameGenerationMode.Adaptive2x,
+                "Previous generation choice was lost.");
+            checks["result"] = "PASS";
+            await File.WriteAllTextAsync(Path.Combine(folder, "results.json"),
+                JsonSerializer.Serialize(checks, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        finally { await main.DiagnosticClose().WaitAsync(TimeSpan.FromSeconds(8)); }
+    }
+
     internal static Dictionary<string,object> RunGpu(string folder)
     {
         Directory.CreateDirectory(folder); using var apartment=new Apartment(); var checks=new Dictionary<string,object>();
@@ -61,6 +151,24 @@ internal static class CappedGameDiagnostics
             var info=renderer.RenderIntermediate(1,2,0,PreviewUpscaler.Standard); Require(info.Kind==PresentationKind.Repeated && b.Bytes.AsSpan(0,b.Length).SequenceEqual(renderer.Readback()),"A scene cut invented game-frame pixels.");
         }
         renderer.ResetInterpolation(); Require(renderer.FrameGenerationSurfaceBytes==0 && !renderer.FrameWasDuplicate,"Reset retained game history.");
+        Require(renderer.PrepareInterpolation(a, gamePeriod, true, forceHalfRate: true), "Forced history failed.");
+        b.Time = firstTime + capturePeriod;
+        Require(renderer.PrepareInterpolation(b, gamePeriod, true, forceHalfRate: true) && renderer.FrameWasDuplicate,
+            "Forced 30 FPS accepted a distinct intermediate at 60 FPS.");
+        repeat.Time = firstTime + gamePeriod;
+        Require(renderer.PrepareInterpolation(repeat, gamePeriod, true, forceHalfRate: true) && renderer.FrameWasDuplicate,
+            "A stretched repeat advanced forced history.");
+        b.Time = firstTime + 3 * capturePeriod;
+        Require(renderer.PrepareInterpolation(b, gamePeriod, true, forceHalfRate: true) &&
+            !renderer.FrameWasDuplicate && renderer.CachedFrame.Time == b.Time, "A stretched pair lost its next image.");
+        renderer.ResetInterpolation();
+        Require(renderer.PrepareInterpolation(a, capturePeriod, checkPan: true) &&
+            renderer.PrepareInterpolation(repeat, capturePeriod, checkPan: true) && !renderer.FrameWasDuplicate,
+            "Off still filtered an identical frame during pan analysis.");
+        renderer.ResetInterpolation();
+        Require(FrameGenerationPolicy.Content30Period(83_333) == 83_333 &&
+            FrameGenerationPolicy.Content30Period(200_000) == 200_000, "A 120 or 50 FPS source was halved.");
+        checks["forcedPhaseRecoveryAndFilterBypass"] = "pass";
         Require(FrameGenerationPolicy.Content30Period(166667)==333334 && FrameGenerationPolicy.Content30Period(166833)==333666 && FrameGenerationPolicy.Content30Period(333333)==333333,"30/29.97 game timing did not preserve capture clock ratios.");
         for(int factor=2;factor<=4;factor++)
         {
@@ -325,7 +433,7 @@ internal static class CappedGameDiagnostics
             Require(!main.DiagnosticCapped30Game,"Old preferences unexpectedly enabled game cadence.");
             main.DiagnosticSelectCapped30Game(true); string saved=main.DiagnosticSettingsJson;
             main.DiagnosticSelectCapped30Game(false); main.DiagnosticApplySettingsJson(saved);
-            Require(main.DiagnosticCapped30Game && main.DiagnosticEmbedded.Capped30Game,"Game-cadence preference did not restore.");
+            Require(main.DiagnosticCapped30Game && main.DiagnosticEmbedded.Duplicates == DuplicateMode.HalfRate,"Game-cadence preference did not restore.");
             main.DiagnosticPrepareInput(); await main.DiagnosticConnectFullscreen();
             await Wait(()=>main.DiagnosticPreview?.FrameGenerationActive==true); var host=main.DiagnosticPreview!; double screen=DisplayTiming.RefreshRate(host.Handle); checks["screenRefreshHz"]=screen;
             host.DiagnosticRefreshRate=60;

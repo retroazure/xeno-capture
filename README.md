@@ -70,7 +70,18 @@ Xeno reuses inference output for identical retained capture packets. Fullscreen 
 
 **Output → Steady fullscreen cadence** gives early frames more time to absorb jitter when the display refreshes two, three or four times per capture. For 59.94 or 60 FPS, try 120, 180 or 240 Hz. The limit is half a capture interval or 8 ms, whichever is shorter. This option requires display sync on and frame generation **Off**. Windows keeps its selected display mode.
 
-Choose **Output → Frame generation**. Generation supports input up to 1080p. A 30 FPS game captured at 60 FPS may deliver each frame twice. Leave **Force 30 FPS game cadence** off for automatic detection. A 2× multiplier targets 60 FPS for that game and 120 FPS for genuine 60 FPS motion. The GPU and display must sustain the target.
+Choose **Output → Frame generation**. Generation supports input up to 1080p. With automatic duplicate removal, a 2× multiplier targets 60 FPS for a 30 FPS game captured at 60 FPS and 120 FPS for genuine 60 FPS motion. The GPU and display must sustain the target.
+
+**Output → Remove duplicate frames** works in the preview and fullscreen, even with frame generation off. Recordings keep the source cadence.
+
+| Option | Preview behavior |
+| --- | --- |
+| Off | Pass every capture through without duplicate filtering. |
+| Automatic (default) | With generation off, skip only identical images. With generation on, use content cadence detection and motion analysis. |
+| 60 → 30 FPS | Keep every other frame of a 59.94 or 60 FPS input before optional frame generation. |
+| 60 → 30 FPS · Original frames only | Apply the same reduction and pause generation. Switching away restores your previous generation choice. |
+
+Use the forced modes for a known 30 FPS game when capture noise prevents reliable detection. They also discard half the motion in genuine 60 FPS content. The old **Force 30 FPS game cadence** setting migrates to **60 → 30 FPS** when enabled.
 
 - **Adaptive 2×–8×** uses Xeno's motion checks with NVIDIA hardware optical flow where available and a software fallback. Auto chooses a multiplier for the display. Mixed quality settings prioritize the middle phase.
 - **Smooth 2×** allows one extra capture interval to handle irregular repeats in 30 FPS games on a 60 FPS feed.
@@ -183,6 +194,7 @@ The card test requires live HDMI. The synthetic checks use generated video.
 - Add `--temporal-only` for static and moving pixel measurements, `--effects-only` for RTX model output and strength checks, or `--sizes-only` for 1440p pre-scaling and 5K through 8K processing. Run each in a fresh folder.
 - `XenoCapture.exe --presentation-tests <folder> --benchmark-pan` measures 12 seconds of synthetic 1080p60 fullscreen motion after warmup. Add one of `--high-bitrate`, `--streaming`, `--dlss-pan` or `--vfg-2x`. Add `--secondary-display` to use the second monitor. Times measure submissions from Xeno. They exclude physical scanout and controller latency.
 - `XenoCapture.exe --theme-tests <folder>` checks the window controls, multi-monitor fullscreen transitions, minimize and restore, and shutdown from the fullscreen overlay.
+- `XenoCapture.exe --capped-game-tests <folder> --duplicates-only` checks all four choices, settings migration, fullscreen playback and source-rate recording.
 - `XenoCapture.exe --capped-game-soak <folder>`: automatic/forced 30 FPS pacing and 20 fullscreen round trips.
 - `XenoCapture.exe --rtx-video-tests <folder>`: model-versus-bicubic pixel comparison, RGB/NV12 range, 1440p/4K, fallback and combined generation.
 

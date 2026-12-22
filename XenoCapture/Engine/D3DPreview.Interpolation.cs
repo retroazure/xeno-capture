@@ -153,7 +153,8 @@ internal sealed unsafe partial class D3DPreview
         FrameAnalysisMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         return true;
     }
-    public bool PrepareInterpolation(Packet frame, long contentDuration = 0, bool cappedGame = false, bool checkPan = false)
+    public bool PrepareInterpolation(Packet frame, long contentDuration = 0, bool cappedGame = false,
+        bool checkPan = false, bool forceHalfRate = false)
     {
         FrameWasDuplicate=false;
         if (frameDisabled) return false;
@@ -163,6 +164,9 @@ internal sealed unsafe partial class D3DPreview
             EnsureInterpolation(frame.Width,frame.Height);
             firstPan = null;
             int previous=frameCurrent, candidate=frameCurrent==0 ? 1 : 0;
+            if (forceHalfRate && previous >= 0 &&
+                FrameGenerationPolicy.IsHalfRateIntermediate(frame.Time, frameCurrentTime, frame.Duration))
+                return SkipRepeatedCapture(start);
             if (cappedGame && previous >= 0 && frame.IsExactVideoRepeatOf(frameLastDistinct))
             {
                 ExactInterpolationRepeats++;
@@ -173,7 +177,7 @@ internal sealed unsafe partial class D3DPreview
             bool timely = previous >= 0 && frame.Time > frameCurrentTime
                 && frame.Time - frameCurrentTime <= Math.Max(duration, 1) * 5 / 2;
             bool withinBudget = Clock.Now >= frameCooldown;
-            bool compared = cappedGame && previous >= 0;
+            bool compared = (cappedGame || checkPan) && previous >= 0;
             bool batched = compared && timely && withinBudget && HardwareOpticalFlowActive;
             FrameStatistics stats = default;
             if (compared || (timely && withinBudget))
@@ -189,13 +193,13 @@ internal sealed unsafe partial class D3DPreview
                 // analysis alongside comparison and map their shared counters once.
                 int flowResult = batched && pan == default ? AnalyzeHardwareFlow(previous, candidate) : 0;
                 stats = ReadFrameStatistics();
-                if ((stats.Changed == 0 && stats.Mean < .00075)
-                    || (stats.Changed < stats.Samples * .0001 && stats.Mean < .00015))
+                if (cappedGame && ((stats.Changed == 0 && stats.Mean < .00075)
+                    || (stats.Changed < stats.Samples * .0001 && stats.Mean < .00015)))
                     return SkipRepeatedCapture(start);
                 CheckOpticalFlowResult(flowResult);
             }
             VerifiedPan = pan;
-            var retained = cappedGame ? frame.Retain() : null;
+            var retained = cappedGame || checkPan ? frame.Retain() : null;
             frameLastDistinct?.Dispose();
             frameLastDistinct = retained;
             framePrevious=previous; frameCurrent=candidate;
