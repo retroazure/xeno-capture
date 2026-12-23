@@ -122,19 +122,15 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         frameReady = ((delegate* unmanaged[Stdcall]<nint, nint>)swap2.Slot(33))(swap2.P);
         CreateTarget();
     }
-    internal Com? RetainPresentationSurface() => swap?.Query(new Guid("00000000-0000-0000-c000-000000000046"));
 
-    public void DetachWindow()
+    internal void ResetForLayout()
     {
-        fullscreenMotionOutput = null;
-        // A handoff can reuse a same-size NGX feature but must start new motion history.
+        // A resize can reuse a same-size NGX feature but must start new motion history.
+        PresentationScale = 1;
         dlssLastFrame = dlssLastRevision = 0;
         ClearAiInputCache();
         ResetAiStatus();
         ResetInterpolation();
-        // Drop the old flip buffers before another owner attaches a window.
-        ReleaseTarget();
-        SubmitPendingDraw();
     }
     void ReleaseRenderTarget()
     {

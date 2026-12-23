@@ -866,7 +866,7 @@ internal static class PresentationStressDiagnostics
                     string steadySettings = main.DiagnosticSettingsJson;
                     main.DiagnosticSetSteadyFullscreenPacing(false);
                     main.DiagnosticApplySettingsJson(steadySettings);
-                    if (!host.SteadyFullscreenPacing || main.DiagnosticEmbedded.SteadyFullscreenPacing)
+                    if (!host.SteadyFullscreenPacing || !main.DiagnosticIsFullscreen || !ReferenceEquals(host, main.DiagnosticEmbedded))
                         throw new InvalidOperationException("The saved cadence preference did not apply only to the fullscreen host.");
                     var steady = await Sample(host);
                     if (steadyAi && !host.AiVideoActive)

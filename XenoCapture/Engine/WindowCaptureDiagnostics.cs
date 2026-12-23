@@ -21,6 +21,12 @@ internal static class WindowCaptureDiagnostics
         if (!GraphicsCaptureSession.IsSupported())
             throw new InvalidOperationException("Windows Graphics Capture is unavailable on this test machine.");
 
+        if (Array.IndexOf(Environment.GetCommandLineArgs(), "--share-fullscreen") >= 0)
+        {
+            await CheckFullscreenShare(directory);
+            return;
+        }
+
         if (Array.IndexOf(Environment.GetCommandLineArgs(), "--high-rate") >= 0)
         {
             await CheckHighRate(directory);
@@ -118,6 +124,87 @@ internal static class WindowCaptureDiagnostics
         }
     }
 
+    // One capture item follows the app across every transition. Sample the
+    // changing gray test signal inside the video, away from the controls.
+    static async Task CheckFullscreenShare(string directory)
+    {
+        int initialBuffers = Packet.LiveBuffers;
+        var source = new TestCaptureBackend { Produce = true };
+        var main = new MainWindow(false, false, (_, _) =>
+            new CaptureStream(() => source, TimeSpan.FromSeconds(2))) { ShowActivated = false };
+        var samples = new System.Collections.Generic.List<object>();
+        try
+        {
+            main.Show();
+            main.DiagnosticPrepareInput();
+            await main.DiagnosticConnect();
+            var handle = new WindowInteropHelper(main).Handle;
+            var video = main.DiagnosticEmbedded.Handle;
+            var share = NewInput(handle);
+            var failure = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
+            share.Failed += error => failure.TrySetResult(error);
+            try
+            {
+                await share.Start().WaitAsync(Timeout);
+                var original = await Observe("preview");
+                foreach (var display in System.Windows.Forms.Screen.AllScreens)
+                {
+                    await main.DiagnosticFullscreenOnDisplay(display.Bounds);
+                    await Observe("fullscreen", (display.Bounds.Width, display.Bounds.Height));
+                    await main.DiagnosticWindowed();
+                    await Observe("restored", original);
+                }
+
+                main.WindowState = WindowState.Maximized;
+                var maximized = await Observe("maximized");
+                await main.DiagnosticFullscreen();
+                await Observe("fullscreen from maximized");
+                await main.DiagnosticWindowed();
+                await Observe("restored maximized", maximized);
+                if (main.WindowState != WindowState.Maximized)
+                    throw new InvalidOperationException("Fullscreen lost the maximized window state.");
+                main.WindowState = WindowState.Normal;
+                await Observe("normal", original);
+            }
+            finally { await share.Stop(); }
+
+            async Task<(int, int)> Observe(string stage, (int, int)? expected = null)
+            {
+                await Task.Delay(450);
+                if (new WindowInteropHelper(main).Handle != handle || main.DiagnosticEmbedded.Handle != video)
+                    throw new InvalidOperationException($"Share target changed at {stage}.");
+                var changed = new TaskCompletionSource<(int, int)>(TaskCreationOptions.RunContinuationsAsynchronously);
+                int first = -1;
+                void Sample(Packet packet)
+                {
+                    if (expected.HasValue && expected.Value != (packet.Width, packet.Height)) return;
+                    int offset = (packet.Width * (packet.Height / 2) + packet.Width / 3) * 4;
+                    int gray = packet.Bytes[offset];
+                    if (gray is < 36 or > 175 || Math.Abs(gray - packet.Bytes[offset + 2]) > 2) return;
+                    if (first < 0) first = gray;
+                    if (Math.Abs(gray - first) >= 5) changed.TrySetResult((packet.Width, packet.Height));
+                }
+                share.Data += Sample;
+                try
+                {
+                    if (await Task.WhenAny(changed.Task, failure.Task, Task.Delay(Timeout)) == failure.Task)
+                        throw await failure.Task;
+                    if (!changed.Task.IsCompletedSuccessfully)
+                        throw new InvalidOperationException($"Did not capture changing video at {stage} ({expected}).");
+                    var (width, height) = await changed.Task;
+                    samples.Add(new { stage, width, height });
+                    return (width, height);
+                }
+                finally { share.Data -= Sample; }
+            }
+        }
+        finally { await main.DiagnosticClose(); }
+        if (Packet.LiveBuffers != initialBuffers)
+            throw new InvalidOperationException("Sharing retained capture buffers after shutdown.");
+        File.WriteAllText(Path.Combine(directory, "results.json"),
+            JsonSerializer.Serialize(new { passed = true, captureItems = 1, samples }));
+    }
+
     static async Task CheckHighRate(string directory)
     {
         const int width = 320, height = 220, inputFps = 120;
@@ -134,7 +221,7 @@ internal static class WindowCaptureDiagnostics
         target.SourceInitialized += (_, _) =>
         {
             nint handle = new WindowInteropHelper(target).Handle;
-            if (!PreviewWindow.PositionWindow(handle, new System.Drawing.Rectangle(30000, 30000, width, height)))
+            if (!WindowPlacement.TryPosition(handle, new System.Drawing.Rectangle(30000, 30000, width, height)))
                 throw new InvalidOperationException("Could not position the off-screen test receiver.");
         };
         target.Show();

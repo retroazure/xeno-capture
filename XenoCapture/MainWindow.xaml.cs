@@ -17,11 +17,10 @@ public partial class MainWindow : Window
     readonly object recorderGate = new(), monitorGate = new();
     Packet? latest;
     readonly object frameGate = new();
-    readonly PreviewRendererHandoff previewRenderer = new();
+    readonly PreviewRendererWarmup previewRenderer = new();
     Direct3DHost embeddedPreview = null!;
-    Direct3DHost? fullscreenPreview;
     volatile Direct3DHost? activePreview;
-    PreviewWindow? fullscreen;
+    FullscreenSession? fullscreen;
     long presentedFrames, previousPresented;
     long previousMetricTime = Clock.Now, previousGenerated;
     Direct3DHost? previousMetricHost;
@@ -45,6 +44,8 @@ public partial class MainWindow : Window
         preferenceFile = discoverHardware ? SettingsPath : null;
         captureFactory = factory ?? ((device, mode) => new CaptureStream(device, mode, nativeVideo: true));
         InitializeComponent();
+        PlayerLayout.PreviewSlot = PreviewSurface;
+        PreviewSurface.SizeChanged += (_, _) => PlayerLayout.InvalidateArrange();
         string[] sizes = ["Off · Original input", "720p", "900p", "1080p", "1440p"];
         foreach (var choice in new[] { DlssPrescale, AiPrescale })
         {

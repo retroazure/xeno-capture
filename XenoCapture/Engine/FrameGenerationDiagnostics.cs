@@ -675,7 +675,7 @@ internal static class FrameGenerationDiagnostics
             for (int cycle=0; cycle<cycles; cycle++)
             {
                 await main.DiagnosticWindowed(); await Sample("windowed "+(cycle+1));
-                await main.DiagnosticFullscreen(); main.DiagnosticMaximizeFullscreen(); await Sample("fullscreen "+(cycle+1));
+                await main.DiagnosticFullscreen(); await Sample("fullscreen "+(cycle+1));
                 if (cycle%5==4) { main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Off); await Wait(()=>main.DiagnosticPreview?.FrameGenerationActive==false); main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Adaptive2x); await Wait(()=>main.DiagnosticPreview?.FrameGenerationActive==true); }
             }
             if (cycles>0)
@@ -900,7 +900,7 @@ internal static class FrameGenerationDiagnostics
             for (int cycle=0; cycle<cycles; cycle++)
             {
                 await main.DiagnosticWindowed(); await Wait(()=>main.DiagnosticPreview?.FrameGenerationActive==true); await Task.Delay(100);
-                await main.DiagnosticFullscreen(); main.DiagnosticMaximizeFullscreen(); await Wait(()=>main.DiagnosticPreview?.FrameGenerationActive==true); await Task.Delay(100);
+                await main.DiagnosticFullscreen(); await Wait(()=>main.DiagnosticPreview?.FrameGenerationActive==true); await Task.Delay(100);
                 main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Off); await Wait(()=>main.DiagnosticPreview?.FrameGenerationActive==false);
                 main.DiagnosticSelectFrameGeneration(mode); await Wait(()=>main.DiagnosticPreview?.FrameGenerationActive==true);
             }

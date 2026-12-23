@@ -141,7 +141,7 @@ internal static class RtxVideoDiagnostics
             {
                 int factor=2+cycle%3; main.DiagnosticSelectFrameGeneration((FrameGenerationMode)(factor-1));
                 await main.DiagnosticWindowed(); await Sample(factor);
-                await main.DiagnosticFullscreen(); main.DiagnosticMaximizeFullscreen(); await Sample(factor);
+                await main.DiagnosticFullscreen(); await Sample(factor);
                 main.DiagnosticSelectUpscaler(PreviewUpscaler.Enhanced); await Wait(()=>main.DiagnosticPreview?.RtxVideoRequested==false);
                 Require(main.DiagnosticEmbedded.Upscaler==PreviewUpscaler.Enhanced,"Normal did not reach the retained windowed host.");
                 main.DiagnosticSelectUpscaler(PreviewUpscaler.RtxVideo); await Ready();

@@ -60,14 +60,13 @@ public partial class MainWindow
         if (settings != null) ApplyPreferences(settings);
     }
     internal Task DiagnosticConnect() => connectionStart.Run(ConnectSelected);
-    internal async Task DiagnosticConnectFullscreen(bool maximize = true, bool fastestMonitor = false)
+    internal async Task DiagnosticConnectFullscreen(bool fastestMonitor = false)
     {
         await DiagnosticConnect();
         var timeout = System.Diagnostics.Stopwatch.StartNew();
         while (!DiagnosticHasFrame && DiagnosticConnected && timeout.ElapsedMilliseconds < 5000)
             await Task.Delay(10);
-        if (maximize) await DiagnosticFullscreen(fastestMonitor);
-        else await ToggleFullscreen();
+        await DiagnosticFullscreen(fastestMonitor);
         if (fullscreen == null) throw new InvalidOperationException("The diagnostic video could not enter fullscreen.");
     }
     internal Task DiagnosticDemo() => StartDemo();
@@ -81,18 +80,11 @@ public partial class MainWindow
                 .OrderByDescending(s => DisplayTiming.RefreshRateForDevice(s.DeviceName)).First();
             await ToggleFullscreenOnDisplay(() => screen.Bounds);
         }
-        else
-        {
-            await ToggleFullscreen();
-            DiagnosticMaximizeFullscreen();
-        }
+        else await ToggleFullscreen();
     }
     internal Task DiagnosticFullscreenOnDisplay(System.Drawing.Rectangle bounds) => ToggleFullscreenOnDisplay(() => bounds);
-    internal void DiagnosticMaximizeFullscreen()
-    {
-        if (fullscreen != null) fullscreen.WindowState = WindowState.Maximized;
-    }
-    internal Task DiagnosticWindowed() => fullscreen?.CloseAsync() ?? Task.CompletedTask;
+    internal bool DiagnosticIsFullscreen => fullscreen != null && embeddedPreview.IsFullscreen;
+    internal Task DiagnosticWindowed() => fullscreen != null ? ToggleFullscreen() : Task.CompletedTask;
     internal Task DiagnosticDisconnect() => Disconnect();
     bool diagnosticCpuRecordingResize;
     internal void DiagnosticRecordingSettings(int resolution, int bitrate, bool useCpu)
@@ -289,9 +281,10 @@ public partial class MainWindow
                 : await CheckFullscreenEntry(true, secondDisplay.Bounds, exit: ExitWithHover);
             var interrupted = await CheckFullscreenEntry(true, interruptEntry: true);
             await CheckFullscreenEntry(false,
-                exit: _ => SendDiagnosticWindowMessage(main.fullscreenPreview!.Handle, 0x0100, 122, 0));
+                exit: _ => SendDiagnosticWindowMessage(main.embeddedPreview.Handle, 0x0100, 122, 0));
             var reducedMotion = await CheckFullscreenEntry(false, secondDisplay?.Bounds,
-                exit: _ => main.FullscreenButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent)));
+                exit: _ => PressShortcut(System.Windows.Input.Key.F11));
+            await main.CheckWindowChrome(_ => { });
             await Task.Run(PreviewDiagnostics.Run);
             await CheckFullscreenClose();
             var entry = new { animationEnabledByWindows = SystemParameters.ClientAreaAnimation,
@@ -301,7 +294,7 @@ public partial class MainWindow
                 displaysChecked = System.Windows.Forms.Screen.AllScreens.Length, crossDisplayExitRegionUpdates = crossDisplay?.ExitRegionUpdates,
                 exitWindowMoves = animated.ExitWindowMoves, crossDisplayExitWindowMoves = crossDisplay?.ExitWindowMoves,
                 exitPresents = animated.ExitPresents, crossDisplayExitPresents = crossDisplay?.ExitPresents,
-                interruptedExitRegionUpdates = interrupted.ExitRegionUpdates, dockViewportReadback = "pass" };
+                interruptedExitRegionUpdates = interrupted.ExitRegionUpdates, dockViewportReadback = "pass", sharedWindowAndVideoHandles = "pass" };
             System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "fullscreen-entry.json"), System.Text.Json.JsonSerializer.Serialize(entry));
             System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "appearance-result.txt"), "PASS");
         }
@@ -339,7 +332,7 @@ public partial class MainWindow
             await main.ToggleFullscreenOnDisplay(main.ResolveFullscreenBounds);
             await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Loaded);
             var window = main.fullscreen!;
-            var host = main.fullscreenPreview!;
+            var host = main.embeddedPreview;
             int x = main.ResolveFullscreenBounds().Width / 2;
             SendDiagnosticWindowMessage(host.Handle, 0x0200, 0, (nint)((3 << 16) | x));
             var panel = window.DiagnosticExitButton?.Parent as System.Windows.Controls.StackPanel;
@@ -348,7 +341,7 @@ public partial class MainWindow
             ((System.Windows.Controls.Button)panel!.Children[2]).RaiseEvent(
                 new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             await main.diagnosticClosed.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            Require(!window.IsVisible && !main.IsVisible && !main.DiagnosticActive && window.DiagnosticExitButton == null,
+            Require(main.fullscreen == null && !main.IsVisible && !main.DiagnosticActive && window.DiagnosticExitButton == null,
                 "Closing from fullscreen left a window, overlay or session running.");
         }
 
@@ -360,16 +353,17 @@ public partial class MainWindow
                 main.RefreshFullscreenDisplays();
                 Require(main.FullscreenDisplay.SelectedItem is DisplayChoice { Device: var device } && device == screen.DeviceName,
                     "The display selector did not restore a connected monitor.");
-                var testHost = new UI.Direct3DHost(new UI.PreviewRendererHandoff());
-                var window = new UI.PreviewWindow(testHost, displayBounds: main.ResolveFullscreenBounds,
-                    exitFullscreen: _ => throw new InvalidOperationException("Minimize requested an exit."))
-                {
-                    Width = 640, Height = 360, WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize,
-                    ShowActivated = false, ShowInTaskbar = false, Owner = main
-                };
+                sources.Enqueue(new TestCaptureBackend { Produce = true, OneFrame = true });
+                main.MotionToggle.IsChecked = false;
+                main.DiagnosticPrepareInput();
+                long before = main.DiagnosticPresented;
+                await main.DiagnosticConnect();
                 try
                 {
-                    window.Show();
+                    await WaitForFrames(before, 1);
+                    var testHost = main.embeddedPreview;
+                    await main.ToggleFullscreenOnDisplay(main.ResolveFullscreenBounds);
+                    var window = main.fullscreen!;
                     await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Loaded);
                     int deviceX = screen.Bounds.Width / 2;
                     SendDiagnosticWindowMessage(testHost.Handle, 0x0200, 0, (nint)((3 << 16) | deviceX));
@@ -382,15 +376,15 @@ public partial class MainWindow
                         "Fullscreen minimize did not dismiss the overlay and minimize the owner.");
                     SystemCommands.RestoreWindow(main);
                     await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-                    Require(main.WindowState == WindowState.Normal && window.IsVisible && window.DiagnosticExitButton == null,
+                    Require(main.WindowState == WindowState.Normal && main.IsVisible && main.DiagnosticIsFullscreen && window.DiagnosticExitButton == null,
                         "Restoring from fullscreen minimize lost the preview or left a stale overlay.");
-                    var topLeft = window.PointToScreen(new Point());
-                    var bottomRight = window.PointToScreen(new Point(window.ActualWidth, window.ActualHeight));
+                    var topLeft = testHost.PointToScreen(new Point());
+                    var bottomRight = testHost.PointToScreen(new Point(testHost.ActualWidth, testHost.ActualHeight));
                     Require(Math.Abs(topLeft.X - screen.Bounds.Left) <= 1 && Math.Abs(topLeft.Y - screen.Bounds.Top) <= 1
                         && Math.Abs(bottomRight.X - screen.Bounds.Right) <= 1 && Math.Abs(bottomRight.Y - screen.Bounds.Bottom) <= 1,
                         "The fullscreen window did not fill the chosen display in physical pixels.");
                 }
-                finally { await window.CloseAsync(animate: false); }
+                finally { await main.DiagnosticWindowed(); await main.DiagnosticDisconnect(); }
             }
 
             main.fullscreenDisplayDevice = "missing diagnostic display";
@@ -405,9 +399,18 @@ public partial class MainWindow
             main.RefreshFullscreenDisplays();
         }
 
-        void ExitWithHover(UI.PreviewWindow window)
+        void PressShortcut(System.Windows.Input.Key key)
         {
-            var host = main.fullscreenPreview!;
+            var shortcut = new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice,
+                PresentationSource.FromVisual(main), 0, key)
+                { RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent };
+            main.RaiseEvent(shortcut);
+            Require(shortcut.Handled, $"The main window did not handle {key}.");
+        }
+
+        void ExitWithHover(FullscreenSession window)
+        {
+            var host = main.embeddedPreview;
             var dpi = VisualTreeHelper.GetDpi(host);
             int width = (int)Math.Round(host.ActualWidth * dpi.DpiScaleX);
             int height = (int)Math.Round(host.ActualHeight * dpi.DpiScaleY);
@@ -419,7 +422,7 @@ public partial class MainWindow
 
             Move(width / 2, height / 2);
             Require(window.DiagnosticExitButton == null, "The fullscreen exit control was visible outside the corner.");
-            bool previewWasActive = window.IsActive, mainWasActive = main.IsActive;
+            bool mainWasActive = main.IsActive;
             Move(width / 2, 3);
             Require(window.DiagnosticExitButton != null, "The fullscreen controls did not reveal at the top center.");
             var centerButton = window.DiagnosticExitButton!;
@@ -430,7 +433,7 @@ public partial class MainWindow
             Move(width / 2, height / 2);
             Move(width - 3, 3);
             Require(window.DiagnosticExitButton != null, "The fullscreen exit control did not reveal on native hover.");
-            Require(window.IsActive == previewWasActive && main.IsActive == mainWasActive, "The hover control changed window focus.");
+            Require(main.IsActive == mainWasActive, "The hover control changed window focus.");
             Move(width / 2, height / 2);
             Require(window.DiagnosticExitButton == null, "The fullscreen exit control stayed visible outside the corner.");
             Move(width - 3, 3);
@@ -468,7 +471,7 @@ public partial class MainWindow
         }
 
         async Task<(int Frames, int WindowRegionUpdates, int ExitRegionUpdates, int ExitWindowMoves, long ExitPresents)> CheckFullscreenEntry(bool motion,
-            System.Drawing.Rectangle? display = null, bool interruptEntry = false, Action<UI.PreviewWindow>? exit = null)
+            System.Drawing.Rectangle? display = null, bool interruptEntry = false, Action<FullscreenSession>? exit = null)
         {
             sources.Enqueue(new TestCaptureBackend { Produce = true, OneFrame = true });
             main.MotionToggle.IsChecked = motion;
@@ -481,12 +484,22 @@ public partial class MainWindow
             var target = main.EmbeddedPreviewBounds();
             Require(target.HasValue, "The embedded preview had no desktop bounds.");
             var fullscreenBounds = display ?? main.ResolveFullscreenBounds();
+            var player = main.embeddedPreview;
+            nint hwnd = new WindowInteropHelper(main).Handle, video = player.Handle;
+            int windowCount = Application.Current.Windows.Count;
+            void CheckShareTarget(bool fullscreen)
+            {
+                Require(main.IsVisible && main.DiagnosticIsFullscreen == fullscreen &&
+                    Application.Current.Windows.Count == windowCount && new WindowInteropHelper(main).Handle == hwnd &&
+                    ReferenceEquals(main.DiagnosticPreview, player) && player.IsVisible && player.Handle == video && video != 0,
+                    "The visible window or native video target changed during fullscreen.");
+            }
             await main.ToggleFullscreenOnDisplay(() => fullscreenBounds);
-            Require(main.DiagnosticPreview != null && !ReferenceEquals(main.DiagnosticPreview, main.DiagnosticEmbedded),
-                "The fullscreen entry test did not open a fullscreen host.");
+            CheckShareTarget(true);
             await WaitForFrames(before, expected);
             var window = main.fullscreen!;
-            Require(window.EntryRegionActive == main.MotionEnabled, "The rounded region was not applied to the fullscreen window.");
+            var motionState = window.Motion!;
+            Require(motionState.RegionActive == main.MotionEnabled, "The rounded region was not applied to the fullscreen window.");
             int shown = (int)(main.DiagnosticPresented - before);
             if (!interruptEntry)
             {
@@ -496,46 +509,35 @@ public partial class MainWindow
                 shown = (int)(settled - before);
                 Require(main.DiagnosticPresented == settled && (main.MotionEnabled ? shown >= expected && shown <= 42 : shown == 1),
                     "Fullscreen motion did not produce bounded redraws and settle when the source paused.");
-                Require(!window.EntryRegionActive && (main.MotionEnabled ? window.EntryRegionUpdates > 3 : window.EntryRegionUpdates == 0),
+                Require(!motionState.RegionActive && (main.MotionEnabled ? motionState.RegionUpdates > 3 : motionState.RegionUpdates == 0),
                     "Fullscreen window motion did not apply and remove its rounded region.");
             }
-            int updates = window.EntryRegionUpdates;
-            var fullscreenHost = main.fullscreenPreview!;
-            long beforeExit = fullscreenHost.RepeatedPresentations;
-            var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            int coveredPresent = 0;
-            main.embeddedPreview.FramePresented += _ =>
-            {
-                if (window.HoldsLandingSurface) System.Threading.Interlocked.Exchange(ref coveredPresent, 1);
-            };
-            window.Closed += (_, _) => closed.TrySetResult();
-            Require(Equals(main.FullscreenButton.Content, "Exit fullscreen"), "The main window did not offer an exit action.");
+            int updates = motionState.RegionUpdates;
+            long beforeExit = player.RepeatedPresentations;
+            var resumed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            player.FramePresented += _ => { if (!player.IsFullscreen) resumed.TrySetResult(); };
+            Require(!main.AppLayout.IsVisible, "App controls were visible over fullscreen video.");
             if (exit != null) exit(window);
-            else
-            {
-                var escape = new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice,
-                    PresentationSource.FromVisual(window), 0, System.Windows.Input.Key.Escape)
-                    { RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent };
-                window.RaiseEvent(escape);
-                Require(escape.Handled, "The fullscreen window did not handle Esc.");
-            }
-            await closed.Task.WaitAsync(TimeSpan.FromSeconds(4));
-            int exitUpdates = window.EntryRegionUpdates - updates;
+            else PressShortcut(System.Windows.Input.Key.Escape);
+            await window.Finished.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            await resumed.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            CheckShareTarget(false);
+            Require(!motionState.RegionActive && main.EmbeddedPreviewBounds() == target,
+                "The shared window did not return to the original preview bounds.");
+            int exitUpdates = motionState.RegionUpdates - updates;
             Require(main.fullscreen == null && (main.MotionEnabled ? exitUpdates > 3 : exitUpdates == 0),
                 "Fullscreen exit did not reverse the motion or respect reduced motion.");
-            Require(Equals(main.FullscreenButton.Content, "Fullscreen ⛶"), "The main window did not restore the fullscreen action.");
+            Require(main.FullscreenButton.IsVisible, "The main window did not restore the fullscreen action.");
             if (main.MotionEnabled)
             {
-                Require(window.FirstDockBounds is { } start && start.Size != target!.Value.Size && window.LandingBounds == target,
+                Require(motionState.FirstDockBounds is { } start && start.Size != target!.Value.Size && motionState.LandingBounds == target,
                     "The fullscreen window did not land on the embedded preview's desktop bounds.");
-                Require(fullscreenBounds.Contains(target!.Value) ? window.DockWindowMoves == 0 : window.DockWindowMoves > 0,
+                Require(fullscreenBounds.Contains(target!.Value) ? motionState.DockWindowMoves == 0 : motionState.DockWindowMoves > 0,
                     "The fullscreen window moved unnecessarily or failed to travel to the destination display.");
-                Require(System.Threading.Volatile.Read(ref coveredPresent) == 1 && !window.HoldsLandingSurface,
-                    "The landed window did not cover the preview through its first presentation or release afterward.");
             }
-            else Require(window.LandingBounds == null, "Reduced motion moved the fullscreen window.");
+            else Require(motionState.LandingBounds == null, "Reduced motion moved the fullscreen window.");
             await main.DiagnosticDisconnect();
-            return (shown, updates, exitUpdates, window.DockWindowMoves, fullscreenHost.RepeatedPresentations - beforeExit);
+            return (shown, updates, exitUpdates, motionState.DockWindowMoves, player.RepeatedPresentations - beforeExit);
         }
 
         async Task WaitForFrames(long before, int minimum = 3)

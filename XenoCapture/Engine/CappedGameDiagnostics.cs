@@ -463,7 +463,7 @@ internal static class CappedGameDiagnostics
             {
                 File.WriteAllText(Path.Combine(folder,"stage.txt"),"game fullscreen round trip "+(cycle+1));
                 await main.DiagnosticWindowed(); var windowed=await Sample(2,500); phaseRates.Add((double)windowed["outputFps"]);
-                await main.DiagnosticFullscreen(); main.DiagnosticMaximizeFullscreen(); var full=await Sample(2,500); phaseRates.Add((double)full["outputFps"]);
+                await main.DiagnosticFullscreen(); var full=await Sample(2,500); phaseRates.Add((double)full["outputFps"]);
                 if(cycle%2==1) { main.DiagnosticSelectCapped30Game(false); await Task.Delay(100); main.DiagnosticSelectCapped30Game(true); await Wait(()=>main.DiagnosticPreview?.FrameGenerationActive==true); }
             }
             main.DiagnosticSelectUpscaler(PreviewUpscaler.RtxVideo); await Wait(()=>main.DiagnosticPreview?.RtxVideoRequested==true || main.DiagnosticPreview?.UpscalingFallbackReason!=null); await Sample(2,1500); checks["gameCadenceWithDirectRtxVideoSdk"]="pass"; main.DiagnosticSelectUpscaler(PreviewUpscaler.Enhanced);

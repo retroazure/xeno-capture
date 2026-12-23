@@ -47,7 +47,6 @@ internal sealed partial class Direct3DHost
         {
             this.host = host;
             this.window = window;
-            entryAnimating = host.animateFullscreenEntry;
         }
 
         internal void Run()
@@ -62,7 +61,7 @@ internal sealed partial class Direct3DHost
             {
                 scheduling = MultimediaScheduling.Enter("Playback");
                 apartment = new Apartment();
-                if (host.handoff == null)
+                if (host.warmup == null)
                     preview = new D3DPreview(window, Volatile.Read(ref host.pixelWidth), Volatile.Read(ref host.pixelHeight));
 
                 viewportWaitLimit = Clock.Now + 300_000;
@@ -77,7 +76,7 @@ internal sealed partial class Direct3DHost
             finally
             {
                 ClearSourceHistory();
-                try { ReleaseRenderer(error == null && !host.releaseOnStop); }
+                try { preview?.Dispose(); }
                 catch (Exception ex)
                 {
                     if (error == null)
@@ -181,6 +180,11 @@ internal sealed partial class Direct3DHost
                     return false;
                 }
                 bool enabled = host.active;
+                if (enabled && host.animateNextEntry)
+                {
+                    entryAnimating = true;
+                    host.animateNextEntry = false;
+                }
                 var frame = host.latest;
                 capture = new(enabled, enabled && frame != null, frame?.Layout, frame?.Duration ?? lastCapturePeriod,
                     frame?.Width ?? lastCaptureWidth, frame?.Height ?? lastCaptureHeight);
@@ -190,7 +194,7 @@ internal sealed partial class Direct3DHost
 
         void Suspend(FrameGenerationMode requested)
         {
-            if (host.handoff == null)
+            if (host.warmup == null)
             {
                 Renderer.AiVideo = host.AiVideo;
                 Renderer.SuspendEnhancements();
@@ -198,12 +202,11 @@ internal sealed partial class Direct3DHost
             }
             else
             {
-                if (preview != null)
-                {
-                    Renderer.AiVideo = host.AiVideo;
-                    ReleaseRenderer(preserve: true);
-                }
-                PublishIdleAiStatus();
+                // Keep the swap chain attached during the layout change.
+                if (host.inactiveWaiter != null) preview?.ResetForLayout();
+                entryAnimating = false;
+                motionRedrawAt = 0;
+                refreshChecked = 0;
             }
 
             ResetFrameSchedule(requested);
@@ -290,7 +293,7 @@ internal sealed partial class Direct3DHost
                 }
             }
 
-            var retained = host.handoff?.Take();
+            var retained = host.warmup?.Take();
             if (retained == null && !capture.HasFrame)
             {
                 PublishIdleAiStatus();
@@ -307,26 +310,6 @@ internal sealed partial class Direct3DHost
                 retained.AttachWindow(window, width, height);
             }
             return true;
-        }
-
-        void ReleaseRenderer(bool preserve)
-        {
-            var owned = preview;
-            preview = null;
-            if (owned == null) return;
-            if (preserve && host.handoff != null)
-            {
-                try
-                {
-                    if (host.fullscreenDock is { Landed: true } motion)
-                        motion.Surface = owned.RetainPresentationSurface();
-                    owned.DetachWindow();
-                    host.handoff.Park(owned);
-                    return;
-                }
-                catch { owned.Dispose(); throw; }
-            }
-            owned.Dispose();
         }
 
         bool IsActive()
@@ -390,7 +373,7 @@ internal sealed partial class Direct3DHost
             if (updateAi) Renderer.AiVideo = host.AiVideo;
             Renderer.Resize(Volatile.Read(ref host.pixelWidth), Volatile.Read(ref host.pixelHeight));
             Renderer.EdgeSmoothing = host.EdgeSmoothing;
-            Renderer.RetainFullscreenOutput = host.isFullscreen || host.animateFullscreenEntry;
+            Renderer.RetainFullscreenOutput = host.isFullscreen;
             if (entryAnimating)
             {
                 long started = host.FullscreenEntryStarted;

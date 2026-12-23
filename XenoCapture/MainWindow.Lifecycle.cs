@@ -59,13 +59,11 @@ public partial class MainWindow
         var errors = new List<Exception>();
         Task inputsAndRecording = Task.WhenAll(StopSources(), StopRecording());
         lock (frameGate) { latest?.Dispose(); latest = null; }
-        Task embeddedStopped = embeddedPreview.StopAsync(releaseRenderer: true);
-        _ = fullscreenPreview?.StopAsync(releaseRenderer: true); // The window awaits this stop before closing.
-        try { if (fullscreen != null) await fullscreen.CloseAsync(animate: false); } catch (Exception ex) { errors.Add(ex); }
+        Task embeddedStopped = embeddedPreview.StopAsync();
+        try { if (fullscreen != null) RestoreWindow(fullscreen); } catch (Exception ex) { errors.Add(ex); }
         try { await embeddedStopped; embeddedPreview.Dispose(); } catch (Exception ex) { errors.Add(ex); }
         try { await previewRenderer.ReleaseAsync(); } catch (Exception ex) { errors.Add(ex); }
-        if (fullscreen != null) SetFullscreenWindow(null);
-        fullscreenPreview = null; VideoHost.Visibility = Visibility.Collapsed;
+        VideoHost.Visibility = Visibility.Collapsed;
         try { await inputsAndRecording; } catch (Exception ex) { errors.Add(ex); }
         if (!closing)
         {

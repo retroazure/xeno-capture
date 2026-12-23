@@ -10,9 +10,9 @@ namespace XenoCapture;
 
 public partial class MainWindow
 {
-    Direct3DHost NewPreview(bool isFullscreen = false, bool animateFullscreenEntry = false)
+    Direct3DHost NewPreview()
     {
-        var host = new Direct3DHost(previewRenderer, isFullscreen, animateFullscreenEntry)
+        var host = new Direct3DHost(previewRenderer)
         {
             Sharpness = Sharpness.Value,
             EffectStrength = (float)EffectStrength.Value,
@@ -26,10 +26,8 @@ public partial class MainWindow
             ProtectHudText = ProtectHudText.IsChecked == true,
             LiteGeneration = DlssLite.IsChecked == true,
             SmoothSourcePacing = SelectedSourcePacing,
-            SteadyFullscreenPacing = isFullscreen && SelectedSteadyFullscreenPacing,
             Duplicates = SelectedDuplicates,
-            AiVideo = SelectedAiVideo,
-            EdgeSmoothing = isFullscreen && FullscreenEdgeSmoothing.IsChecked == true
+            AiVideo = SelectedAiVideo
         };
 
         host.FramePresented += _ => Interlocked.Increment(ref presentedFrames);
@@ -140,7 +138,6 @@ public partial class MainWindow
         UpdateVfgSetupButton();
         if (!dialog.Verified) return;
         embeddedPreview.RequestVfxRetry();
-        fullscreenPreview?.RequestVfxRetry();
     }
 
     void UpdateVfgSetupButton() => VfgSetupButton.Content = VfxRuntime.HasPackage ? "VFG setup" : "Install VFG";
@@ -154,9 +151,7 @@ public partial class MainWindow
     {
         UpdateRepairOptions();
         if (embeddedPreview != null) embeddedPreview.MediumFlowHeight = SelectedMediumFlow;
-        if (fullscreenPreview != null) fullscreenPreview.MediumFlowHeight = SelectedMediumFlow;
         if (embeddedPreview != null) embeddedPreview.MotionQuality = SelectedMotionQuality;
-        if (fullscreenPreview != null) fullscreenPreview.MotionQuality = SelectedMotionQuality;
         if (IsLoaded) SaveSettings();
     }
 
@@ -165,7 +160,6 @@ public partial class MainWindow
         bool lite = DlssLite.IsChecked == true;
         UpdateRepairOptions();
         if (embeddedPreview != null) embeddedPreview.LiteGeneration = lite;
-        if (fullscreenPreview != null) fullscreenPreview.LiteGeneration = lite;
         if (IsLoaded) SaveSettings();
     }
 
@@ -192,7 +186,6 @@ public partial class MainWindow
             host.ProtectHudText = ProtectHudText?.IsChecked == true;
         }
         Apply(embeddedPreview);
-        Apply(fullscreenPreview);
         UpdateOptionSummaries();
         if (IsLoaded) SaveSettings();
     }
@@ -235,20 +228,18 @@ public partial class MainWindow
                 SelectedFrameGeneration is not (FrameGenerationMode.Rife2x or FrameGenerationMode.Rife3x)
                 ? Visibility.Visible : Visibility.Collapsed;
         if (embeddedPreview != null) embeddedPreview.FrameGeneration = SelectedFrameGeneration;
-        if (fullscreenPreview != null) fullscreenPreview.FrameGeneration = SelectedFrameGeneration;
         UpdateUpscalingStatus(); if (IsLoaded) SaveSettings();
     }
     bool SelectedSourcePacing => SourcePacingToggle?.IsChecked == true;
     void SourcePacingChanged(object sender, RoutedEventArgs e)
     {
         if (embeddedPreview != null) embeddedPreview.SmoothSourcePacing = SelectedSourcePacing;
-        if (fullscreenPreview != null) fullscreenPreview.SmoothSourcePacing = SelectedSourcePacing;
         UpdateUpscalingStatus(); if (IsLoaded) SaveSettings();
     }
     bool SelectedSteadyFullscreenPacing => SteadyFullscreenPacingToggle?.IsChecked == true;
     void SteadyFullscreenPacingChanged(object sender, RoutedEventArgs e)
     {
-        if (fullscreenPreview != null) fullscreenPreview.SteadyFullscreenPacing = SelectedSteadyFullscreenPacing;
+        if (fullscreen != null) embeddedPreview.SteadyFullscreenPacing = SelectedSteadyFullscreenPacing;
         UpdateOptionSummaries();
         if (IsLoaded) SaveSettings();
     }
@@ -259,7 +250,6 @@ public partial class MainWindow
         if (PreviewFrameGeneration == null) return;
         PreviewFrameGeneration.IsEnabled = manualMotion == null && SelectedDuplicates != DuplicateMode.OriginalsOnly;
         if (embeddedPreview != null) embeddedPreview.Duplicates = SelectedDuplicates;
-        if (fullscreenPreview != null) fullscreenPreview.Duplicates = SelectedDuplicates;
         ApplyFrameGeneration();
     }
     AiVideoSettings SelectedAiVideo
@@ -297,7 +287,6 @@ public partial class MainWindow
             AiInputOptions.Visibility = AiResolutionLabel.Visibility = AiVideoResolution.Visibility = settings.NativeOnly
                 ? Visibility.Collapsed : Visibility.Visible;
         if(embeddedPreview!=null)embeddedPreview.AiVideo=settings;
-        if(fullscreenPreview!=null)fullscreenPreview.AiVideo=settings;
         if(AiVideoControls!=null)AiVideoControls.IsEnabled=settings.Enabled;
         if(PreviewUpscaling!=null)PreviewUpscaling.IsEnabled=!settings.Enabled;
         UpdateUpscalingStatus();if(IsLoaded)SaveSettings();
@@ -316,14 +305,12 @@ public partial class MainWindow
         UpdateRepairOptions();
         var settings = SelectedDlss;
         if (embeddedPreview != null) embeddedPreview.Dlss = settings;
-        if (fullscreenPreview != null) fullscreenPreview.Dlss = settings;
         UpdateOptionSummaries();
         if (IsLoaded) SaveSettings();
     }
     void UpscalingChanged(object sender, SelectionChangedEventArgs e)
     {
         if (embeddedPreview != null) embeddedPreview.Upscaler = SelectedUpscaler;
-        if (fullscreenPreview != null) fullscreenPreview.Upscaler = SelectedUpscaler;
         UpdateUpscalingStatus(); if (IsLoaded) SaveSettings();
     }
     void UpdateOptionSummaries()
@@ -427,14 +414,12 @@ public partial class MainWindow
     void EffectStrengthChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (embeddedPreview != null) embeddedPreview.EffectStrength = (float)e.NewValue;
-        if (fullscreenPreview != null) fullscreenPreview.EffectStrength = (float)e.NewValue;
         if (EffectStrengthValue != null) EffectStrengthValue.Text = $"{e.NewValue:P0}";
     }
 
     void SharpnessChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (embeddedPreview != null) embeddedPreview.Sharpness = e.NewValue;
-        if (fullscreenPreview != null) fullscreenPreview.Sharpness = e.NewValue;
         if (SharpnessValue != null) SharpnessValue.Text = $"{e.NewValue:P0}";
         UpdateOptionSummaries();
     }

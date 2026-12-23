@@ -27,9 +27,16 @@ public partial class MainWindow
         Deactivated += HideWindowDock;
         StateChanged += HideWindowDock;
         Closed += DetachWindowChrome;
-        // Register after WindowChrome so Windows can recognize our maximize target.
         chromeSource = PresentationSource.FromVisual(this) as HwndSource;
-        chromeSource?.AddHook(ChromeMessage);
+        RegisterChromeHook();
+    }
+
+    void RegisterChromeHook()
+    {
+        // Run before WindowChrome's hit test, including after restoring the title bar.
+        if (chromeSource is not { IsDisposed: false }) return;
+        chromeSource.RemoveHook(ChromeMessage);
+        chromeSource.AddHook(ChromeMessage);
     }
 
     void DetachWindowChrome(object? sender, EventArgs e)
@@ -51,7 +58,7 @@ public partial class MainWindow
 
     void ShowWindowDock()
     {
-        if (closing || WindowState == WindowState.Minimized || WindowDock.IsVisible) return;
+        if (closing || fullscreen != null || WindowState == WindowState.Minimized || WindowDock.IsVisible) return;
         FeedbackPopup.IsOpen = false;
         WindowDockHandle.Visibility = Visibility.Hidden;
         WindowDock.Visibility = Visibility.Visible;
@@ -111,7 +118,9 @@ public partial class MainWindow
     {
         const int wmNcHitTest = 0x0084, wmNcMouseMove = 0x00A0, htMaxButton = 9;
         const int ncDown = 0xA1, ncUp = 0xA2, ncDoubleClick = 0xA3, mouseUp = 0x202;
-        if (closing || WindowState == WindowState.Minimized) return 0;
+        if (fullscreen != null && message is 0x007E or 0x02E0) // WM_DISPLAYCHANGE / WM_DPICHANGED
+            RefreshFullscreen(this, EventArgs.Empty);
+        if (closing || fullscreen != null || WindowState == WindowState.Minimized) return 0;
         if (message is 0x001F or 0x0215) // WM_CANCELMODE or WM_CAPTURECHANGED
         {
             CancelMaximizePress();

@@ -17,29 +17,28 @@ internal sealed class FullscreenExitControl : IDisposable
     const double IconSize = 36, ExitWidth = 138, Inset = 14;
     const double DockWidth = ExitWidth + 2 * IconSize + 10, DockHeight = IconSize + 10;
 
-    readonly PreviewWindow window;
+    readonly Window window;
+    readonly Func<bool> animating;
+    readonly Func<bool> motionEnabled;
     readonly Direct3DHost host;
     readonly Popup popup;
     readonly Button button;
     readonly DispatcherTimer pointerCheck;
     bool disposed;
 
-    internal FullscreenExitControl(PreviewWindow window, Direct3DHost host, Action requestExit)
+    internal FullscreenExitControl(Window window, Direct3DHost host, Action requestExit,
+        Func<bool> animating, Func<bool> motionEnabled)
     {
         this.window = window;
+        this.animating = animating;
+        this.motionEnabled = motionEnabled;
         this.host = host;
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal };
-        actions.Children.Add(CreateAction("\uE921", "Minimize", () =>
-        {
-            if (window.Owner is Window owner) SystemCommands.MinimizeWindow(owner);
-        }));
+        actions.Children.Add(CreateAction("\uE921", "Minimize", () => SystemCommands.MinimizeWindow(window)));
         button = CreateAction("\uE73F", "Exit fullscreen", requestExit, showLabel: true);
         actions.Children.Add(button);
-        actions.Children.Add(CreateAction("\uE8BB", "Close Xeno Capture", () =>
-        {
-            if (window.Owner is Window owner) SystemCommands.CloseWindow(owner);
-        }));
+        actions.Children.Add(CreateAction("\uE8BB", "Close Xeno Capture", () => SystemCommands.CloseWindow(window)));
         var dock = new Border
         {
             Child = actions, Padding = new Thickness(4), CornerRadius = new CornerRadius(DockHeight / 2),
@@ -96,8 +95,7 @@ internal sealed class FullscreenExitControl : IDisposable
     nint OnVideoMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
         const int mouseMove = 0x0200;
-        if (message != mouseMove || disposed || !window.IsVisible || window.EntryRegionActive ||
-            window.Owner?.WindowState == WindowState.Minimized || window.WindowState == WindowState.Minimized) return 0;
+        if (message != mouseMove || disposed || !window.IsVisible || animating() || window.WindowState == WindowState.Minimized) return 0;
 
         var dpi = VisualTreeHelper.GetDpi(host);
         int position = unchecked((int)lParam);
@@ -108,7 +106,7 @@ internal sealed class FullscreenExitControl : IDisposable
         {
             popup.HorizontalOffset = offset;
             if (popup.IsOpen) return 0;
-            popup.PopupAnimation = window.MotionEnabled ? PopupAnimation.Fade : PopupAnimation.None;
+            popup.PopupAnimation = motionEnabled() ? PopupAnimation.Fade : PopupAnimation.None;
             popup.IsOpen = true;
             pointerCheck.Start();
         }
@@ -130,7 +128,7 @@ internal sealed class FullscreenExitControl : IDisposable
 
     void CheckPointer(object? sender, EventArgs e)
     {
-        if (disposed || !popup.IsOpen || !window.IsVisible || window.Owner?.WindowState == WindowState.Minimized
+        if (disposed || !popup.IsOpen || !window.IsVisible || window.WindowState == WindowState.Minimized
             || PresentationSource.FromVisual(host) == null)
         {
             Hide();

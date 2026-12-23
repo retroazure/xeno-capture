@@ -159,7 +159,7 @@ public partial class MainWindow
                     {
                         EmptyState.Visibility = Visibility.Collapsed;
                         SnapshotButton.IsEnabled = !phoneWindowPreview;
-                        if (fullscreen == null) VideoHost.Visibility = Visibility.Visible;
+                        VideoHost.Visibility = Visibility.Visible;
                         if (phoneWindowPreview) SetStatus("Phone screen preview is active. Disconnect to stop it.");
                         else if (Status.Text == WaitingForHdmi) SetStatus("Input connected.");
                         AnimateFeedback(SignalDot);

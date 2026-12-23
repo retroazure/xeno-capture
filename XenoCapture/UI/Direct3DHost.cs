@@ -159,7 +159,7 @@ internal sealed partial class Direct3DHost : HwndHost
             }
         }
     }
-    public Task SuspendAsync()
+    internal Task PauseForLayoutAsync()
     {
         lock (gate)
         {
@@ -185,8 +185,27 @@ internal sealed partial class Direct3DHost : HwndHost
         halfRateTime = null;
     }
     public double Sharpness { get => Volatile.Read(ref sharpness); set => Volatile.Write(ref sharpness, value); }
-    readonly PreviewRendererHandoff? handoff;
-    readonly bool isFullscreen, animateFullscreenEntry;
+    readonly PreviewRendererWarmup? warmup;
+    volatile bool isFullscreen;
+    bool animateNextEntry;
+    internal bool IsFullscreen => isFullscreen;
+
+    // Called after the render loop has acknowledged PauseForLayoutAsync.
+    // The existing HWND and swap chain stay attached, including across monitors.
+    internal void ResumeAfterLayout(bool fullscreen, bool animate)
+    {
+        UpdateSize();
+        lock (gate)
+        {
+            if (stopping) return;
+            isFullscreen = fullscreen;
+            animateNextEntry = fullscreen && animate;
+            Volatile.Write(ref fullscreenEntryStarted, 0);
+            Volatile.Write(ref fullscreenDock, null);
+            active = true;
+            signal.Set();
+        }
+    }
     const long EntryRedrawInterval = 83_334; // Up to 120 Hz.
     long fullscreenEntryStarted;
     FullscreenDockMotion? fullscreenDock;
@@ -208,11 +227,10 @@ internal sealed partial class Direct3DHost : HwndHost
             return true;
         }
     }
-    public Direct3DHost(PreviewRendererHandoff? handoff = null, bool isFullscreen = false, bool animateFullscreenEntry = false)
+    public Direct3DHost(PreviewRendererWarmup? warmup = null, bool isFullscreen = false)
     {
-        this.handoff = handoff;
+        this.warmup = warmup;
         this.isFullscreen = isFullscreen;
-        this.animateFullscreenEntry = animateFullscreenEntry;
         Focusable = true;
         SizeChanged += (_, _) => UpdateSize();
     }
@@ -258,7 +276,7 @@ internal sealed partial class Direct3DHost : HwndHost
         {
             if (stopping) throw new ObjectDisposedException(nameof(Direct3DHost));
             const uint previewStyle = 0x56010000, notifyMouse = 0x100; // SS_NOTIFY enables hit testing on STATIC.
-            uint style = isFullscreen ? previewStyle | notifyMouse : previewStyle;
+            uint style = previewStyle | notifyMouse;
             nint window = CreateWindowEx(0, "static", "Xeno Direct3D Preview", style, 0, 0, 1, 1, parent.Handle, 0, 0, 0);
             if (window == 0) throw new System.ComponentModel.Win32Exception();
             Volatile.Write(ref viewportChangedAt, Clock.Now);
@@ -332,7 +350,8 @@ internal sealed partial class Direct3DHost : HwndHost
         if (IsPreviewShortcut(msg, wParam))
         {
             handled = true;
-            Dispatcher.BeginInvoke(() => { if (!stopping) ExitRequested?.Invoke(); });
+            if ((lParam & (1 << 30)) == 0)
+                Dispatcher.BeginInvoke(() => { if (!stopping) ExitRequested?.Invoke(); });
         }
         const int leftButtonDown = 0x201;
         if (msg == leftButtonDown) SetFocus(hwnd);
@@ -343,17 +362,15 @@ internal sealed partial class Direct3DHost : HwndHost
     {
         if (IsPreviewShortcut(msg.message, msg.wParam))
         {
-            ExitRequested?.Invoke();
+            if ((msg.lParam & (1 << 30)) == 0) ExitRequested?.Invoke();
             return true;
         }
         return base.TranslateAcceleratorCore(ref msg, modifiers);
     }
-    volatile bool releaseOnStop;
-    void RequestStop(bool releaseRenderer = false)
+    void RequestStop()
     {
         lock (gate)
         {
-            if (releaseRenderer) releaseOnStop = true;
             if (stopping) return;
             stopping = true;
             active = false;
@@ -370,9 +387,9 @@ internal sealed partial class Direct3DHost : HwndHost
             }
         }
     }
-    public Task StopAsync(bool releaseRenderer = false)
+    public Task StopAsync()
     {
-        RequestStop(releaseRenderer);
+        RequestStop();
         return completed.Task;
     }
     protected override void Dispose(bool disposing) { RequestStop(); base.Dispose(disposing); }

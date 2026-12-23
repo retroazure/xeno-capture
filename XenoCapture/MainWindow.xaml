@@ -1,6 +1,7 @@
 <Window x:Class="XenoCapture.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ui="clr-namespace:XenoCapture.UI"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         Title="Xeno Capture" Icon="UI/Xeno.ico" Width="1240" Height="850" MinWidth="1000" MinHeight="740"
         Background="{DynamicResource WindowBrush}" Foreground="{DynamicResource TextBrush}"
@@ -70,7 +71,8 @@
       </Style.Triggers>
     </Style>
   </Window.Resources>
-  <Grid Margin="26,0,26,14">
+  <ui:PreviewLayout x:Name="PlayerLayout">
+  <Grid x:Name="AppLayout" Margin="26,0,26,14">
     <Grid.RowDefinitions>
       <RowDefinition Height="82"/><RowDefinition Height="*"/><RowDefinition Height="60"/><RowDefinition Height="24"/>
     </Grid.RowDefinitions>
@@ -178,7 +180,6 @@
               <TextBlock x:Name="RecordTime" Text="● REC  00:00" FontFamily="Consolas" FontSize="11" Foreground="{DynamicResource RecordText}"/>
             </Border>
             <Grid Grid.Row="1" Background="#101116" x:Name="PreviewSurface" ClipToBounds="True">
-              <Border x:Name="VideoHost" Visibility="Collapsed"/>
               <Grid x:Name="EmptyState" Background="{DynamicResource EmptyBrush}">
                 <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="16">
                   <Border Width="104" Height="61" CornerRadius="14" BorderThickness="1" BorderBrush="{DynamicResource LineBrush}"
@@ -666,4 +667,6 @@
       <TextBlock x:Name="VersionLabel" Grid.Column="1" Foreground="{DynamicResource Muted}" FontSize="11" VerticalAlignment="Bottom"/>
     </Grid>
   </Grid>
+    <Border x:Name="VideoHost" Visibility="Collapsed"/>
+  </ui:PreviewLayout>
 </Window>

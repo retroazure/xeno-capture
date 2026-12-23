@@ -427,7 +427,7 @@ internal static class AiVideoDiagnostics
             {
                 Stage("AI fullscreen round trip "+(cycle+1));
                 var transition = Stopwatch.StartNew();
-                await main.DiagnosticFullscreen();main.DiagnosticMaximizeFullscreen();await Wait(()=>main.DiagnosticPreview?.AiVideoActive==true&&main.DiagnosticPreview.FrameGenerationActive);
+                await main.DiagnosticFullscreen();await Wait(()=>main.DiagnosticPreview?.AiVideoActive==true&&main.DiagnosticPreview.FrameGenerationActive);
                 enteringMs.Add(transition.Elapsed.TotalMilliseconds);
                 Require(main.DiagnosticPreview!.VsrFeatureCreations == warmFeatureCount, "Entering fullscreen reloaded the NVIDIA feature.");
                 transition.Restart();
@@ -441,7 +441,7 @@ internal static class AiVideoDiagnostics
             main.DiagnosticSelectAiVideo(true, 0, 2);
             await Wait(() => main.DiagnosticPreview?.AiVideoActive == true && main.DiagnosticPreview.AiVideoStatus.Contains("Balanced"));
             var auto = Stopwatch.StartNew();
-            await main.DiagnosticFullscreen(); main.DiagnosticMaximizeFullscreen();
+            await main.DiagnosticFullscreen();
             await Wait(() => main.DiagnosticPreview?.AiVideoActive == true);
             checks["aiAutoEnterFullscreenMs"] = auto.Elapsed.TotalMilliseconds;
             Require(main.DiagnosticPreview!.VsrFeatureCreations == warmFeatureCount, "Auto fullscreen reloaded the NVIDIA feature.");

@@ -20,6 +20,8 @@ Use **Feedback** in the top bar to control interface sounds and animations. Both
 
 ## Output settings
 
+**Sharing in Discord** — Choose the **Xeno Capture** app window when you start sharing. Press **F11** to fill the selected display with video. **Esc** or **F11** restores the same window to its previous position. Viewers can see the controls and any visible settings when you return to the preview. Keep the window unminimized while sharing.
+
 Choose **Fullscreen display** and **Playback** in Output. Start with **Balanced** for synchronized standard motion. Picture settings, audio and recording stay independent of these profiles.
 
 | Playback | When to use it | Motion settings |
@@ -80,7 +82,7 @@ The separate **AI Video Super Resolution** switch takes priority over all previe
 
 DLSS and DLAA use a fixed sampling grid for captured frames to reduce shimmer around still text. Xeno estimates movement from pixels and has no access to the game's depth buffer. Fast turns and newly visible scenery can still show trails.
 
-Xeno reuses inference output for identical retained capture packets. Fullscreen handoff keeps the renderer and replaces the presentation surface. Changes to model or resolution may require fresh GPU resources. The cadence estimator pairs successive capture times to reduce the effect of alternating early and late deliveries. It cannot replace missing source frames or guarantee a particular display latency.
+Xeno reuses inference output for identical retained capture packets. Fullscreen resizes the existing video surface in the same window. Changes to model or resolution may require fresh GPU resources. The cadence estimator pairs successive capture times to reduce the effect of alternating early and late deliveries. It cannot replace missing source frames or guarantee a particular display latency.
 
 ## Experimental frame generation
 
@@ -153,7 +155,7 @@ For capture cards offering **YUY2**, try that format for fine colored text and h
 3. Open **XenoCapture.exe**. Select your capture card and a **1920 × 1080 / 60 fps** format.
 4. Select the capture card's HDMI audio input. A matching device is selected automatically when Windows reports the same name. Choose another input manually if needed.
 5. Click **Play** to start in the embedded preview. Choose **Output → Fullscreen display** to use a specific monitor, then press **Fullscreen** or **F11**. If the saved display is unavailable, the preview opens on the app's display. Matching capture-card audio plays through the PC's default output automatically. **Listen on this PC** controls this manually.
-6. Hover the top-right corner and click **Exit fullscreen**, or press **Esc** or **F11**. You can also click **Exit fullscreen** in the main window when it is on another monitor. **Disconnect** releases the inputs. Keep your controller connected to the Switch 2.
+6. Hover the top-right corner and click **Exit fullscreen**, or press **Esc** or **F11**. The app returns to its original monitor. **Disconnect** releases the inputs. Keep your controller connected to the Switch 2.
 
 Start with a 1080p60 SDR signal and stereo audio from the console. On Switch 2, TV resolution, HDR and 120 Hz output are controlled under System Settings → Display. Use a wired headphone/speaker output if responsiveness matters; Bluetooth introduces its own audio delay.
 
@@ -178,7 +180,7 @@ The Android helper uses zero added video buffering. With frame generation and di
 - Media Foundation video-device and native-format enumeration.
 - Separate capture-card/microphone audio input (16-bit PCM, mono/stereo, 44.1 or 48 kHz).
 - Latest-frame preview: at most one pending frame instead of a growing playback queue.
-- Direct3D 11 display scaling and optional single-pass GPU sharpening. The render thread runs independently of the interface; the hidden preview pauses during fullscreen playback.
+- Direct3D 11 display scaling and optional single-pass GPU sharpening. The same video preview runs on a dedicated render thread in both windowed and fullscreen modes.
 - Event-driven WASAPI audio playback using the default shared-mode engine buffer and a bounded queue. No exclusive device lock.
 - Borderless fullscreen on the selected monitor, with aspect-preserving scaling. **Smooth jagged edges in fullscreen** is on by default and works at native size and with each upscaler.
 - Optional local MP4 recording with H.264 video and AAC audio at the capture source frame rate, including fractional rates. Selectable 20/40/80/120 Mbps.
@@ -231,6 +233,7 @@ The card test requires live HDMI. The synthetic checks use generated video.
 - Add `--temporal-only` for static and moving pixel measurements, `--effects-only` for RTX model output and strength checks, or `--sizes-only` for 1440p pre-scaling and 5K through 8K processing. Run each in a fresh folder.
 - `XenoCapture.exe --presentation-tests <folder> --benchmark-pan` measures 12 seconds of synthetic 1080p60 fullscreen motion after warmup. Add one of `--high-bitrate`, `--streaming`, `--dlss-pan` or `--vfg-2x`. Add `--secondary-display` to use the second monitor. Times measure submissions from Xeno. They exclude physical scanout and controller latency.
 - `XenoCapture.exe --theme-tests <folder>` checks the window controls, multi-monitor fullscreen transitions, minimize and restore, and shutdown from the fullscreen overlay.
+- `XenoCapture.exe --window-capture-tests <folder> --share-fullscreen` checks that one Windows Graphics Capture session keeps receiving changing synthetic video across fullscreen on each monitor and after restoring the app window.
 - `XenoCapture.exe --capped-game-tests <folder> --duplicates-only` checks all four choices, settings migration, fullscreen playback and source-rate recording.
 - `XenoCapture.exe --capped-game-soak <folder>`: automatic/forced 30 FPS pacing and 20 fullscreen round trips.
 - `XenoCapture.exe --rtx-video-tests <folder>`: model-versus-bicubic pixel comparison, RGB/NV12 range, 1440p/4K, fallback and combined generation.

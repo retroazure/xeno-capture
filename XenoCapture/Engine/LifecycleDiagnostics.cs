@@ -204,7 +204,7 @@ internal static class LifecycleDiagnostics
             waiting.Show();
             waiting.DiagnosticPrepareInput();
             await waiting.DiagnosticConnect().WaitAsync(TimeSpan.FromSeconds(4));
-            Require(waiting.DiagnosticConnected && ReferenceEquals(waiting.DiagnosticPreview, waiting.DiagnosticEmbedded)
+            Require(waiting.DiagnosticConnected && !waiting.DiagnosticIsFullscreen && ReferenceEquals(waiting.DiagnosticPreview, waiting.DiagnosticEmbedded)
                 && waiting.DiagnosticStatus.StartsWith("Waiting for HDMI video"), "A missing HDMI signal opened fullscreen or disconnected.");
             Require(!waiting.DiagnosticKeepsAwake, "A capture with no video signal prevented idle sleep.");
             await waiting.DiagnosticDisconnect().WaitAsync(TimeSpan.FromSeconds(2));
@@ -223,10 +223,10 @@ internal static class LifecycleDiagnostics
             await withAudio.DiagnosticConnect().WaitAsync(TimeSpan.FromSeconds(3));
             await sound.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
             await WaitFor(() => withAudio.DiagnosticPresented > 0);
-            Require(ReferenceEquals(withAudio.DiagnosticPreview, withAudio.DiagnosticEmbedded), "Play left the embedded preview.");
+            Require(!withAudio.DiagnosticIsFullscreen && ReferenceEquals(withAudio.DiagnosticPreview, withAudio.DiagnosticEmbedded), "Play left the embedded preview.");
             await withAudio.DiagnosticFullscreen();
             var preview = withAudio.DiagnosticPreview;
-            Require(preview != null && !ReferenceEquals(preview, withAudio.DiagnosticEmbedded), "Explicit fullscreen did not open.");
+            Require(withAudio.DiagnosticIsFullscreen && ReferenceEquals(preview, withAudio.DiagnosticEmbedded), "Explicit fullscreen did not open.");
             sound.Unplug();
             await WaitFor(() => withAudio.DiagnosticStatus.StartsWith("Audio input stopped."));
             long presented = withAudio.DiagnosticPresented;
@@ -236,7 +236,7 @@ internal static class LifecycleDiagnostics
             await withAudio.DiagnosticWindowed();
             presented = withAudio.DiagnosticPresented;
             await WaitFor(() => withAudio.DiagnosticPresented > presented);
-            Require(ReferenceEquals(withAudio.DiagnosticPreview, withAudio.DiagnosticEmbedded), "Leaving fullscreen did not restore embedded playback.");
+            Require(!withAudio.DiagnosticIsFullscreen && ReferenceEquals(withAudio.DiagnosticPreview, withAudio.DiagnosticEmbedded), "Leaving fullscreen did not restore embedded playback.");
         }
         finally { await withAudio.DiagnosticClose().WaitAsync(TimeSpan.FromSeconds(3)); }
         Mark("playStartsEmbeddedAndFullscreenIsOptional", "pass");

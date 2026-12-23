@@ -9,6 +9,8 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
+using System.Windows.Shell;
+using System.Windows.Threading;
 using Screen = System.Windows.Forms.Screen;
 
 namespace XenoCapture;
@@ -73,116 +75,177 @@ public partial class MainWindow
 
     void FullscreenEdgeSmoothingChanged(object sender, RoutedEventArgs e)
     {
-        if (fullscreenPreview != null) fullscreenPreview.EdgeSmoothing = FullscreenEdgeSmoothing.IsChecked == true;
+        if (fullscreen != null) embeddedPreview.EdgeSmoothing = FullscreenEdgeSmoothing.IsChecked == true;
         if (IsLoaded) SaveSettings();
     }
 
     async void Fullscreen(object sender, RoutedEventArgs e) => await RunUi(ToggleFullscreen);
-    Task ToggleFullscreen() => ToggleFullscreenOnDisplay(discoverHardware ? ResolveFullscreenBounds : null);
+    Task ToggleFullscreen() => ToggleFullscreenOnDisplay(ResolveFullscreenBounds);
 
-    void SetFullscreenWindow(PreviewWindow? window)
+    // Keep the main window, video HWND and DXGI swap chain alive. Only the
+    // window placement, controls and preview viewport change during F11.
+    sealed class FullscreenSession
     {
-        fullscreen = window;
-        FullscreenButton.Content = window == null ? "Fullscreen ⛶" : "Exit fullscreen";
-        FullscreenButton.ToolTip = window == null
-            ? "Fullscreen preview (F11). Hover the top center or top-right corner for window controls."
-            : "Return the preview to this window";
+        internal readonly WindowPlacement Placement;
+        internal readonly System.Drawing.Rectangle? Landing;
+        internal readonly Func<System.Drawing.Rectangle> Display;
+        internal readonly WindowChrome? Chrome;
+        internal readonly WindowStyle Style;
+        internal readonly ResizeMode Resize;
+        internal readonly double MinWidth, MinHeight;
+        internal readonly TaskCompletionSource Finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal FullscreenExitControl? Controls;
+        internal FullscreenWindowPop? Motion;
+        internal bool Exiting;
+        internal Button? DiagnosticExitButton => Controls?.VisibleButton;
+
+        internal FullscreenSession(MainWindow window, Func<System.Drawing.Rectangle> display)
+        {
+            Placement = WindowPlacement.Capture(new WindowInteropHelper(window).Handle);
+            Landing = window.EmbeddedPreviewBounds();
+            Display = display;
+            Chrome = WindowChrome.GetWindowChrome(window);
+            Style = window.WindowStyle;
+            Resize = window.ResizeMode;
+            MinWidth = window.MinWidth;
+            MinHeight = window.MinHeight;
+        }
     }
 
-    async Task ToggleFullscreenOnDisplay(Func<System.Drawing.Rectangle>? displayBounds)
+    void FitFullscreen()
     {
-        if (fullscreenTransition) return;
-        fullscreenTransition = true;
+        if (fullscreen is not { Exiting: false } state || closing || WindowState == WindowState.Minimized) return;
+        state.Controls?.Hide();
+        var bounds = state.Display();
+        WindowPlacement.Position(new WindowInteropHelper(this).Handle, bounds);
+        embeddedPreview.SetFullscreenViewportSize(bounds.Width, bounds.Height);
+        UpdateLayout();
+    }
+
+    void RefreshFullscreen(object? sender, EventArgs e)
+    {
+        if (fullscreen is not { Exiting: false } state) return;
+        state.Controls?.Hide();
+        if (WindowState != WindowState.Minimized)
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+            {
+                if (fullscreen != state) return;
+                try { FitFullscreen(); }
+                catch (System.ComponentModel.Win32Exception error)
+                {
+                    SetStatus(FriendlyError(error), true);
+                    PostUi(() => fullscreen == state ? ToggleFullscreen() : Task.CompletedTask);
+                }
+            }));
+    }
+
+    void EnterFullscreen(FullscreenSession state, bool animate)
+    {
+        fullscreen = state;
+        HideWindowDock(this, EventArgs.Empty);
+        FeedbackPopup.IsOpen = false;
+        AppLayout.Visibility = Visibility.Collapsed;
+        PlayerLayout.Background = Brushes.Black;
+        if (WindowState != WindowState.Normal) WindowState = WindowState.Normal;
+        MinWidth = MinHeight = 0;
+        WindowStyle = WindowStyle.None;
+        ResizeMode = ResizeMode.CanMinimize;
+        WindowChrome.SetWindowChrome(this, null);
+        FitFullscreen();
+        StateChanged += RefreshFullscreen;
+        state.Motion = new FullscreenWindowPop(new WindowInteropHelper(this).Handle, embeddedPreview, animate);
+        state.Controls = new FullscreenExitControl(this, embeddedPreview,
+            () => PostUi(() => fullscreen == state ? ToggleFullscreen() : Task.CompletedTask),
+            () => state.Motion.RegionActive, () => MotionEnabled);
+    }
+
+    void RestoreWindow(FullscreenSession state)
+    {
+        if (fullscreen != state) return;
+        state.Exiting = true;
+        StateChanged -= RefreshFullscreen;
+        state.Controls?.Dispose();
+        state.Motion?.Stop(clear: true);
         try
         {
-            if (fullscreen != null)
+            if (!closing)
             {
-                PlayCue(InterfaceCue.FullscreenExit);
-                await fullscreen.CloseAsync(animate: MotionEnabled);
-                return;
+                WindowStyle = state.Style;
+                ResizeMode = state.Resize;
+                MinWidth = state.MinWidth;
+                MinHeight = state.MinHeight;
+                WindowChrome.SetWindowChrome(this, state.Chrome);
+                RegisterChromeHook();
+                state.Placement.Restore(new WindowInteropHelper(this).Handle, WindowState == WindowState.Minimized);
             }
-            if (!Connected || !sessions.Active || closing || Interlocked.Read(ref lastFrameAt) == 0) return;
-            HideWindowDock(this, EventArgs.Empty);
-            PlayCue(InterfaceCue.Tap);
-            int session = sessions.Generation;
-            await embeddedPreview.SuspendAsync();
-            if (!sessions.IsCurrent(session) || closing || fullscreen != null) return;
-            VideoHost.Visibility = Visibility.Collapsed;
-            bool animateEntry = MotionEnabled;
-            var host = NewPreview(isFullscreen: true, animateFullscreenEntry: animateEntry);
-            host.Active = true;
-            fullscreenPreview = host;
-            activePreview = host;
-            bool resumed = false;
-            void ResumeEmbedded()
-            {
-                if (resumed || !sessions.IsCurrent(session) || closing) return;
-                resumed = true;
-                VideoHost.Visibility = Visibility.Visible;
-                embeddedPreview.Active = true;
-                activePreview = embeddedPreview;
-                lock (frameGate) { if (latest != null) embeddedPreview.Submit(latest); }
-            }
+        }
+        finally
+        {
+            fullscreen = null;
+            AppLayout.Visibility = Visibility.Visible;
+            PlayerLayout.Background = null;
+            if (!closing) UpdateLayout();
+            state.Finished.TrySetResult();
+        }
+    }
 
-            async Task ResumeAtLanding(Task skipWait)
+    async Task ToggleFullscreenOnDisplay(Func<System.Drawing.Rectangle> displayBounds)
+    {
+        if (fullscreenTransition || closing || !Connected || !sessions.Active || Interlocked.Read(ref lastFrameAt) == 0) return;
+        fullscreenTransition = true;
+        var leaving = fullscreen;
+        int session = sessions.Generation;
+        bool Current() => sessions.IsCurrent(session) && !closing;
+        try
+        {
+            PlayCue(leaving != null ? InterfaceCue.FullscreenExit : InterfaceCue.Tap);
+            if (leaving != null)
             {
-                if (!sessions.IsCurrent(session) || closing) return;
-                var embedded = embeddedPreview;
-                var firstFrame = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                void Presented(PresentedFrame _) => firstFrame.TrySetResult();
-                embedded.FramePresented += Presented;
-                try
+                leaving.Exiting = true;
+                leaving.Controls?.Hide();
+                if (MotionEnabled && leaving.Motion != null && leaving.Landing is { } target && WindowState != WindowState.Minimized)
                 {
-                    ResumeEmbedded();
-                    // The landing window covers the destination until the new swap chain draws.
-                    await Task.WhenAny(firstFrame.Task, skipWait, Task.Delay(250));
+                    try { await leaving.Motion.PlayExitAsync(target); }
+                    catch (InvalidOperationException error) { SetStatus(FriendlyError(error), true); }
                 }
-                finally { embedded.FramePresented -= Presented; }
             }
-
-            var playWindow = new PreviewWindow(host, animateEntry, displayBounds, () => MotionEnabled, EmbeddedPreviewBounds, ResumeAtLanding,
-                preview => PostUi(() => ReferenceEquals(fullscreen, preview) ? ToggleFullscreen() : Task.CompletedTask))
+            if (!Current()) return;
+            await embeddedPreview.PauseForLayoutAsync();
+            if (!Current()) return;
+            try
             {
-                Title = "Xeno Capture — Fullscreen", Background = Brushes.Black, WindowStyle = WindowStyle.None,
-                ResizeMode = ResizeMode.NoResize, Width = 640, Height = 360, ShowActivated = discoverHardware,
-                ShowInTaskbar = false, Owner = this
-            };
-            SetFullscreenWindow(playWindow);
-            playWindow.PreviewKeyDown += async (_, e) =>
-            {
-                if (e.Key is Key.Escape or Key.F11) { e.Handled = true; if (!e.IsRepeat) await RunUi(ToggleFullscreen); }
-            };
-            playWindow.Closed += (_, _) =>
-            {
-                if (!ReferenceEquals(fullscreen, playWindow)) return;
-                fullscreenPreview = null;
-                SetFullscreenWindow(null);
-                ResumeEmbedded();
-            };
-            try { playWindow.Show(); lock (frameGate) { if (latest != null) host.Submit(latest); } }
+                if (leaving != null) RestoreWindow(leaving);
+                else EnterFullscreen(new FullscreenSession(this, displayBounds), MotionEnabled);
+            }
             catch
             {
-                try { await playWindow.CloseAsync(animate: false); }
-                finally
+                if (fullscreen is { } failed) RestoreWindow(failed);
+                throw;
+            }
+            finally
+            {
+                if (Current())
                 {
-                    if (ReferenceEquals(fullscreen, playWindow))
+                    bool full = fullscreen != null;
+                    embeddedPreview.EdgeSmoothing = full && FullscreenEdgeSmoothing.IsChecked == true;
+                    embeddedPreview.SteadyFullscreenPacing = full && SelectedSteadyFullscreenPacing;
+                    embeddedPreview.ResumeAfterLayout(full, MotionEnabled);
+                    lock (frameGate) { if (latest != null) embeddedPreview.Submit(latest); }
+                    if (discoverHardware && IsActive)
                     {
-                        SetFullscreenWindow(null);
-                        fullscreenPreview = null;
-                        await host.StopAsync();
-                        host.Dispose();
-                        ResumeEmbedded();
+                        if (full) embeddedPreview.Focus();
+                        else FullscreenButton.Focus();
                     }
                 }
-                throw;
             }
         }
         finally { fullscreenTransition = false; }
     }
+
     async void OnKeyDown(object sender, KeyEventArgs e)
     {
         if (DismissWindowDock(e)) return;
-        if (e.Key != Key.F11) return;
+        if (e.Key != Key.F11 && !(fullscreen != null && e.Key == Key.Escape)) return;
         e.Handled = true;
         if (!e.IsRepeat) await RunUi(ToggleFullscreen);
     }

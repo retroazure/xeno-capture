@@ -119,7 +119,7 @@ public partial class App : Application
                 try
                 {
                     if (open is MainWindow main) await main.DiagnosticClose();
-                    else if (open is PreviewWindow preview) await preview.CloseAsync(animate: false);
+                    else if (open is PreviewWindow preview) await preview.CloseAsync();
                     else open.Close();
                 }
                 catch (Exception closeError)

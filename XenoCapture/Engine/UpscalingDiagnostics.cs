@@ -1164,7 +1164,7 @@ internal static class UpscalingDiagnostics
             using (var json = JsonDocument.Parse(saved)) Require(json.RootElement.GetProperty("Upscaling").GetInt32() == 1, "Enhanced preference was not serialized.");
             main.DiagnosticSelectUpscaler(PreviewUpscaler.Standard); main.DiagnosticApplySettingsJson(saved);
             Require(main.DiagnosticUpscaler == PreviewUpscaler.Enhanced && main.DiagnosticEmbedded.Upscaler == PreviewUpscaler.Enhanced, "Saved enhanced preference did not restore to the preview host.");
-            main.DiagnosticPrepareInput(); await main.DiagnosticConnectFullscreen(maximize: false);
+            main.DiagnosticPrepareInput(); await main.DiagnosticConnectFullscreen();
             await Wait(() => main.DiagnosticPreview?.EnhancedUpscalingActive == true);
             Require(main.DiagnosticPreview!.Upscaler == PreviewUpscaler.Enhanced, "New fullscreen host ignored the upscaling preference.");
             main.DlaaTarget.SelectedIndex = 4;

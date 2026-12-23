@@ -46,7 +46,6 @@ internal sealed class FullscreenDockMotion(Rectangle window, Rectangle start, Re
         notifyFrame?.Invoke();
     }
     internal bool Landed { get; set; }
-    internal XenoCapture.Engine.Com? Surface { get; set; }
 
     internal (Rectangle Window, Rectangle Clip, int Diameter, bool Complete) Sample(long now)
     {
@@ -85,7 +84,6 @@ internal sealed class FullscreenWindowPop
     internal int DockWindowMoves { get; private set; }
     internal Rectangle? LandingBounds { get; private set; }
     internal Rectangle? FirstDockBounds { get; private set; }
-    internal bool HoldsLandingSurface => docking?.Surface != null;
     internal bool RegionActive { get; private set; }
     internal int RegionUpdates { get; private set; }
 
@@ -129,12 +127,6 @@ internal sealed class FullscreenWindowPop
         // Bound teardown if the desktop or renderer stops delivering frames.
         await Task.WhenAny(exit.Task, Task.Delay(TimeSpan.FromMilliseconds(FullscreenMotion.Duration / 10_000.0 + 180)));
         return motion.Landed;
-    }
-
-    internal void ReleaseLandingSurface()
-    {
-        docking?.Surface?.Dispose();
-        if (docking != null) docking.Surface = null;
     }
 
     void QueueDockFrame()
@@ -192,7 +184,7 @@ internal sealed class FullscreenWindowPop
     {
         if (dockWindow != window)
         {
-            if (!PreviewWindow.PositionWindow(hwnd, window) || !GetWindowRect(hwnd, out var actual)) return false;
+            if (!WindowPlacement.TryPosition(hwnd, window) || !GetWindowRect(hwnd, out var actual)) return false;
             // A DPI change can reposition a moving window. Retry on the next composition tick.
             if (Rectangle.FromLTRB(actual.Left, actual.Top, actual.Right, actual.Bottom) != window) return false;
             dockWindow = window;

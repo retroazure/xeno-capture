@@ -12,7 +12,9 @@ Click Play to start in the embedded preview.
 Choose a monitor under Output > Fullscreen display, then press Fullscreen or F11.
 Move the pointer to the top center to reveal window controls.
 To exit fullscreen, use the top center, top-right corner, Esc or F11.
-If the main window is on another monitor, click Exit fullscreen there.
+For Discord, share the Xeno Capture app window. The same window moves to
+the selected monitor and back. Viewers can see the controls after you exit
+fullscreen. Keep the window unminimized while sharing.
 Under Output > Playback, choose Balanced for synced play or Instant for
 the shortest wait. Instant can tear. Try Smooth for uneven fullscreen pans.
 These profiles leave your picture settings alone and turn generation off.
