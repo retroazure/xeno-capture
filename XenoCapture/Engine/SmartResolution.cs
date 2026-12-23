@@ -25,7 +25,7 @@ internal struct SmartResolution
     {
         int w = frame.Width, h = frame.Height;
         if (h is not (720 or 1080 or 1440 or 2160) || w != h * 16 / 9) return 0;
-        int pitch = frame.Layout == PixelLayout.Nv12 ? 1 : 4;
+        int pitch = frame.Layout.PixelStride();
         if (frame.Length < w * h * pitch) return 0;
         var image = frame.Bytes.AsSpan(0, frame.Length);
         // 12 small patches instead of a full-frame scan or GPU readback.

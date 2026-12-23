@@ -363,9 +363,7 @@ void CommitCounts(uint thread) {
 
 // For a confirmed pan the vector is constant in capture pixels, so the
 // two flow-grid dimensions in the constant buffer carry that vector instead.
-[numthreads(16,8,1)] void Pan(uint3 id:SV_DispatchThreadID, uint thread:SV_GroupIndex) {
-    if (thread < 8) GeneratedCounts[thread] = 0;
-    GroupMemoryBarrierWithGroupSync();
+[numthreads(16,8,1)] void Pan(uint3 id:SV_DispatchThreadID) {
     if (all(id.xy < uint2(SourceSize))) {
         float2 uv = (id.xy + .5) / SourceSize;
         float2 delta = FlowSize / SourceSize;
@@ -384,11 +382,7 @@ void CommitCounts(uint thread) {
         [branch] if (Flags & 4096u) result = ProtectHud(id.xy, before, after, result);
         [branch] if (Flags & FixedHudAreas) result = lerp(result, before, HudWeight(uv));
         Output0[id.xy] = float4(result, 1);
-        bool generated = min(Max3(abs(result-before)),Max3(abs(result-after))) > 1.5/255.0;
-        uint counts = (generated ? 1u : 0u) + (!matched && Max3(abs(before-after)) > .14 ? 256u : 0u);
-        if (counts != 0) InterlockedAdd(GeneratedCounts[thread & 7], counts);
     }
-    CommitCounts(thread);
 }
 
 void SynthesizeFrame(uint3 id, uint thread, bool slowMotion) {

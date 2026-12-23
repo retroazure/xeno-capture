@@ -23,7 +23,14 @@ internal sealed unsafe partial class D3DPreview
     static readonly Lazy<byte[]> PanCode = new(() => ShaderBytecode("Frame.Pan"));
     Com? framePan;
     internal CameraPan VerifiedPan { get; private set; }
-    (long Revision, uint Flags)? firstPan;
+    internal bool GenerationCoolingDown => Clock.Now < frameCooldown;
+    internal void PauseGeneration()
+    {
+        frameCooldown = Clock.Now + 20_000_000;
+        CanGenerateMidpoint = false;
+        FrameGenerationDetail = "GPU budget fallback";
+        frameBudgetOverruns = 0;
+    }
     static readonly Lazy<byte[]> SlowSynthesizeCode = new(() => ShaderBytecode("Frame.SynthesizeSlow"));
     Com? frameDownsample, frameCompare, frameMotion, frameSynthesize, frameSlowSynthesize, frameConstants, frameStats, frameStatsView, frameStatsReadback;
     readonly GpuSurface?[] frameRgb = new GpuSurface?[2], frameLow = new GpuSurface?[2];
@@ -162,7 +169,6 @@ internal sealed unsafe partial class D3DPreview
         try
         {
             EnsureInterpolation(frame.Width,frame.Height);
-            firstPan = null;
             int previous=frameCurrent, candidate=frameCurrent==0 ? 1 : 0;
             if (forceHalfRate && previous >= 0 &&
                 FrameGenerationPolicy.IsHalfRateIntermediate(frame.Time, frameCurrentTime, frame.Duration))
@@ -172,26 +178,29 @@ internal sealed unsafe partial class D3DPreview
                 ExactInterpolationRepeats++;
                 return SkipRepeatedCapture(start);
             }
-            CopyToRgb(UploadFrame(frame),frameRgb[candidate]!);frameRgbRevision[candidate]=++sourceContentRevision;
+            CopyToRgb(UploadFrame(frame, convertNext: true), frameRgb[candidate]!);
+            frameRgbRevision[candidate] = ++sourceContentRevision;
             FrameCompute(frameDownsample!,frameRgb[candidate]!.View,null,null,null,frameLow[candidate]!.Attachment,null,null,(analysisWidth+15)/16,(analysisHeight+7)/8);
             bool timely = previous >= 0 && frame.Time > frameCurrentTime
                 && frame.Time - frameCurrentTime <= Math.Max(duration, 1) * 5 / 2;
-            bool withinBudget = Clock.Now >= frameCooldown;
+            bool withinBudget = !GenerationCoolingDown;
             bool compared = (cappedGame || checkPan) && previous >= 0;
             bool batched = compared && timely && withinBudget && HardwareOpticalFlowActive;
             FrameStatistics stats = default;
-            if (compared || (timely && withinBudget))
+            // A confirmed translation has independent luma and color checks.
+            // Its warp still checks both endpoint colors per pixel on the GPU.
+            var pan = checkPan && batched ? CameraPan.Detect(frameLastDistinct, frame) : default;
+            if (pan == default && (compared || (timely && withinBudget)))
             {
                 ClearFrameStatistics();
                 FrameCompute(frameCompare!, frameLow[previous]!.View, frameLow[candidate]!.View,
                     null, null, null, null, frameStatsView, (analysisWidth+15)/16, (analysisHeight+7)/8);
             }
-            var pan = checkPan && batched ? CameraPan.Detect(frameLastDistinct, frame) : default;
-            if (compared)
+            if (compared && pan == default)
             {
                 // Exact duplicates already bypassed the GPU. Queue hardware
                 // analysis alongside comparison and map their shared counters once.
-                int flowResult = batched && pan == default ? AnalyzeHardwareFlow(previous, candidate) : 0;
+                int flowResult = batched ? AnalyzeHardwareFlow(previous, candidate) : 0;
                 stats = ReadFrameStatistics();
                 if (cappedGame && ((stats.Changed == 0 && stats.Mean < .00075)
                     || (stats.Changed < stats.Samples * .0001 && stats.Mean < .00015)))
@@ -217,7 +226,7 @@ internal sealed unsafe partial class D3DPreview
             }
             FrameAnalysisMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             FrameMotionConfidence = pan != default ? 1 : stats.Active == 0 ? 0 : stats.Trusted / (double)stats.Active;
-            bool stationary=stats.Changed==0 || (!HardwareOpticalFlowActive && stats.Mean<(cappedGame ? .00005 : .001));
+            bool stationary=pan == default && (stats.Changed==0 || (!HardwareOpticalFlowActive && stats.Mean<(cappedGame ? .00005 : .001)));
             bool sceneCut=(stats.Mean>.35 && stats.Large>stats.Samples*.8) || (stats.Mean>.12 && FrameMotionConfidence<.15);
             CanGenerateMidpoint = !stationary && !sceneCut && (pan != default ||
                 stats.Active > 0 && FrameMotionConfidence >= (HardwareOpticalFlowActive ? .2 : cappedGame ? .35 : .75));
@@ -225,16 +234,7 @@ internal sealed unsafe partial class D3DPreview
                 !CanGenerateMidpoint ? "Complex-motion fallback" : pan != default ? "Camera pan" :
                 HardwareOpticalFlowActive ? "NVIDIA optical flow" : "Software motion checked";
             if (!DisableFrameBudgetForDiagnostics && ++frameAnalysisSamples>3 && FrameAnalysisMs>Math.Min(HardwareOpticalFlowActive ? 10 : 6,duration/(HardwareOpticalFlowActive ? 20000.0 : 40000.0))) frameBudgetOverruns++; else frameBudgetOverruns=0;
-            if (frameBudgetOverruns>=3) { frameCooldown=Clock.Now+20_000_000; CanGenerateMidpoint=false; FrameGenerationDetail="GPU budget fallback"; frameBudgetOverruns=0; }
-            if (CanGenerateMidpoint && pan != default)
-            {
-                // Start the first warp while DXGI is still finishing the
-                // preceding display slot. Validate its counters before use.
-                var shader = SynthesisShader(1, 3, out uint flags);
-                Synthesize(shader, frameGenerated!, 1, 3, flags);
-                CopyFrameStatistics();
-                firstPan = (InterpolationPairRevision, flags);
-            }
+            if (frameBudgetOverruns >= 3) PauseGeneration();
             return true;
         }
         catch (Exception error) when (error is InterpolationUnavailableException || CanFallbackFromUpscaling(error))
@@ -326,9 +326,10 @@ internal sealed unsafe partial class D3DPreview
 
     void Synthesize(Com shader, GpuSurface target, int step, int multiplier, uint flags)
     {
-        ClearFrameStatistics();
+        var statistics = shader == framePan ? null : frameStatsView;
+        if (statistics != null) ClearFrameStatistics();
         FrameCompute(shader, frameRgb[framePrevious]!.View, frameRgb[frameCurrent]!.View, frameForward!.View,
-            frameBackward!.View, target.Attachment, null, frameStatsView, (frameWidth + 15) / 16,
+            frameBackward!.View, target.Attachment, null, statistics, (frameWidth + 15) / 16,
             (frameHeight + 7) / 8, (float)step / multiplier, flags);
     }
 
@@ -371,6 +372,16 @@ internal sealed unsafe partial class D3DPreview
             revision = ++sourceContentRevision;
             kind = PresentationKind.Interpolated;
         }
+        else if (CanGenerateMidpoint && VerifiedPan != default)
+        {
+            // No CPU wait on the previous upscaler's inference. Execute the
+            // verified warp and final display pass on the same GPU timeline.
+            var shader = SynthesisShader(step, multiplier, out uint flags);
+            Synthesize(shader, frameGenerated!, step, multiplier, flags);
+            source = frameGenerated!.View;
+            revision = ++sourceContentRevision;
+            kind = PresentationKind.Interpolated;
+        }
         else if (CanGenerateMidpoint)
         {
             bool queue = multiplier is 3 or 4 && DlssActive && !AiVideo.Enabled && HardwareOpticalFlowActive
@@ -380,9 +391,7 @@ internal sealed unsafe partial class D3DPreview
             Com shader = SynthesisShader(step, multiplier, out uint flags);
             GpuSurface image = frameGenerated!;
             FrameStatistics generated;
-            if (multiplier == 3 && step == 1 && firstPan == (InterpolationPairRevision, flags))
-                TryMapFrameStatistics(0, out generated);
-            else if (queue && step >= 2 && preparedPhases?[step - 2] is { } phase &&
+            if (queue && step >= 2 && preparedPhases?[step - 2] is { } phase &&
                 phase.Key == (InterpolationPairRevision, multiplier, flags, shader.P))
             {
                 image = phase.Image;
@@ -394,7 +403,6 @@ internal sealed unsafe partial class D3DPreview
                 Synthesize(shader, image, step, multiplier, flags);
                 generated = ReadFrameStatistics();
             }
-            firstPan = null;
             DiagnosticTiming?.Invoke("synthesis");
             // The synthesis pass counts high-contrast pixels with no verified warp.
             int pixels = frameWidth * frameHeight;
@@ -426,7 +434,10 @@ internal sealed unsafe partial class D3DPreview
             }
         }
         Com? rtxInput = source == frameGenerated!.View ? frameGenerated.Texture : null;
-        RenderSource(new(source, null, frameWidth, frameHeight, ContentRevision: revision, RtxInput: rtxInput), sharpness, upscaler);
+        // Keep lettering independent of the chosen interpolation provider.
+        // These views remain valid until the next pair replaces its history.
+        RenderSource(new(source, null, frameWidth, frameHeight, ContentRevision: revision, RtxInput: rtxInput),
+            sharpness, upscaler, frameRgb[framePrevious]!.View, frameRgb[frameCurrent]!.View);
         LastUploadDrawMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         // Rejected pairs keep the original cut timing at every output phase.
         long time = kind == PresentationKind.Interpolated
@@ -434,6 +445,15 @@ internal sealed unsafe partial class D3DPreview
             : framePreviousTime;
         return new(time, frameCurrentDuration / multiplier, kind);
     }
+    internal void DiscardInterpolationPair()
+    {
+        frameLastDistinct?.Dispose();
+        frameLastDistinct = null;
+        frameCurrent = framePrevious = -1;
+        CanGenerateMidpoint = FrameWasDuplicate = false;
+        VerifiedPan = default;
+    }
+
     public void ResetInterpolation()
     { DisposeInterpolation(); frameDisabled = false; FrameGenerationFailure = null; FrameGenerationDetail = "Warming up"; frameCooldown = 0; frameAnalysisSamples = frameBudgetOverruns = 0; FrameWasDuplicate = false; }
     void DisposeInterpolation()
@@ -445,7 +465,6 @@ internal sealed unsafe partial class D3DPreview
         ReleaseGeneration();
         framePan?.Dispose();
         framePan = null;
-        firstPan = null;
         VerifiedPan = default;
         neuralDetail?.Dispose();
         neuralDetail = null;

@@ -9,6 +9,7 @@ foreach ($entry in @('Downsample','Compare','Motion','Hardware','Predict','Synth
 foreach ($shader in @(
     @{ Name = 'PreviewVertex'; Profile = 'vs_4_0'; Entry = 'Vertex'; Defines = @() }
     @{ Name = 'PreviewPixel'; Profile = 'ps_4_0'; Entry = 'Preview'; Defines = @() }
+    @{ Name = 'PreviewYuy2'; Profile = 'ps_4_0'; Entry = 'UnpackYuy2'; Defines = @() }
     @{ Name = 'PreviewAiPixel'; Profile = 'ps_4_0'; Entry = 'Preview'; Defines = @('/D', 'AI_RESAMPLING=1') }
     @{ Name = 'PreviewHud'; Profile = 'ps_4_0'; Entry = 'Restore'; Defines = @('/D', 'RESTORE_HUD=1') }
     @{ Name = 'PreviewAiHud'; Profile = 'ps_4_0'; Entry = 'Restore'; Defines = @('/D', 'RESTORE_HUD=1', '/D', 'AI_RESAMPLING=1') }

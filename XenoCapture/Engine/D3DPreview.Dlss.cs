@@ -127,6 +127,38 @@ internal sealed unsafe partial class D3DPreview
     nint dlssSession, dlssFlow;
     int dlssCurrent;
     long dlssLastRevision, dlssLastFrame;
+
+    // Both packets have passed upload validation. A large, consistent
+    // brightness jump is strong evidence of a cut or flash. Mixed changes
+    // (camera motion, HUDs, occlusion) should retain their motion history.
+    static bool BreaksDlssHistory(Packet before, Packet after)
+    {
+        if (before.Width != after.Width || before.Height != after.Height || before.Layout != after.Layout
+            || before.FullRange != after.FullRange || before.Bt601 != after.Bt601) return true;
+        if (before.Time > 0 && after.Time > 0 && (after.Time < before.Time || after.Time - before.Time > 2_500_000))
+            return true;
+        int stride = after.Layout.PixelStride();
+        var current = after.Bytes;
+        var previous = before.Bytes;
+        int brighter = 0, darker = 0;
+        for (int row = 0; row < 9; row++)
+        {
+            int y = (2 * row + 1) * after.Height / 18;
+            for (int col = 0; col < 16; col++)
+            {
+                int x = (2 * col + 1) * after.Width / 32;
+                int offset = (y * after.Width + x) * stride;
+                int delta = Luma(current, offset, stride) - Luma(previous, offset, stride);
+                if (delta > 64) brighter++;
+                if (delta < -64) darker++;
+            }
+            if (Math.Max(brighter, darker) + (8 - row) * 16 < 108) return false;
+        }
+        return true;
+
+        static int Luma(byte[] pixels, int i, int stride) => stride != 4 ? pixels[i] :
+            (19 * pixels[i] + 183 * pixels[i + 1] + 54 * pixels[i + 2]) >> 8;
+    }
     DlssSize? dlssSize;
     DlssSize? pendingDlssSize;
     long lastDlssResize;
@@ -290,7 +322,9 @@ internal sealed unsafe partial class D3DPreview
             {
                 string mode = size.Dlaa ? "DLAA" : "DLSS SR";
                 string grid = !size.Dlaa && size.InputWidth != source.Width ? $"{size.InputWidth}×{size.InputHeight} → " : "";
-                DlssStatus = $"{mode} · {"KML"[size.Model]} · {grid}{outputWidth}×{outputHeight} · experimental";
+                string native = size.Dlaa && size.InputWidth == source.Width && size.InputHeight == source.Height
+                    ? " · native" : "";
+                DlssStatus = $"{mode} · {"KML"[size.Model]} · {grid}{outputWidth}×{outputHeight}{native} · experimental";
                 DlssActive = true;
             }
             return dlssOutput.View;

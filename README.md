@@ -20,7 +20,16 @@ Use **Feedback** in the top bar to control interface sounds and animations. Both
 
 ## Output settings
 
-Choose **Fullscreen display**, **Frame generation** and **Preview upscaling** directly in Output. For a first session, start with standard motion and fast scaling. Expand a group to adjust the details. Closing a group keeps its settings active.
+Choose **Fullscreen display** and **Playback** in Output. Start with **Balanced** for synchronized standard motion. Picture settings, audio and recording stay independent of these profiles.
+
+| Playback | When to use it | Motion settings |
+| --- | --- | --- |
+| Instant | Prioritize the newest frame. Tearing is possible. | Sync off, all frames, generation off |
+| Balanced | Play with display sync and a short jitter allowance. | Sync on, automatic duplicate removal, generation off |
+| Smooth | Reduce uneven camera motion on a matching high-refresh display. Early frames may wait longer. | Balanced plus Steady fullscreen cadence |
+| Custom | Edit frame generation, duplicate removal and sync independently. | Restores your manual choices, including after a restart |
+
+Existing installations start in **Custom**. Selecting a preset temporarily locks the controls it sets. **Preview upscaling** stays available. Expand a group to adjust the details. Closing a group keeps its settings active.
 
 - **Motion & sync** controls duplicate removal, display sync, steady fullscreen cadence and the selected generator’s motion and repair options.
 - **Picture & HUD** controls sharpness, effect strength, fullscreen smoothing and protection for text and overlays.
@@ -57,7 +66,7 @@ Scaling and frame generation each have a motion selector. Auto uses optical flow
 
 Turn **AI Video Super Resolution** off and choose **DLSS Super Resolution** or **DLAA** under **Preview upscaling** on a supported RTX GPU. Start with model K. K, M and L select NVIDIA presets.
 
-- **DLAA processing resolution** defaults to **Native**. Pick 720p, 1080p, QHD or 4K through 8K to resize the source before anti-aliasing. DLAA uses the same dimensions for input and output. A larger grid costs GPU time and memory and cannot recover details missing from the capture.
+- **DLAA processing resolution** defaults to **Native**. Xeno runs DLAA at the capture resolution, skips the extra edge smoothing pass and fits the result to your screen. Sharpness still applies. For example, a Switch 2 captured at 1080p uses 1080p DLAA even on a QHD monitor. HDMI video does not expose the game's internal rendering resolution. Fixed targets from 720p through 8K resize the source before anti-aliasing and can cost more GPU time and memory.
 - **DLSS processing resolution** defaults to **Auto**. It fits the preview and uses DLAA when enlargement is unnecessary. For a fixed processing target, select QHD or 4K through 8K. Quality, Balanced, Performance and Ultra Performance are SDK hints.
 - **DLSS input pre-scale** optionally reduces the image before reconstruction to fit 720p, 900p, 1080p, 1440p or 50–90% of the original dimensions. Leave it off for maximum input detail. DLAA ignores this control.
 
@@ -77,7 +86,9 @@ Xeno reuses inference output for identical retained capture packets. Fullscreen 
 
 **Output → Motion & sync → Sync preview to display** is on by default. The preview uses a one-frame DXGI queue. With frame generation **Off** and a display running at least twice the capture rate, Xeno checks 24 frame intervals for uneven delivery. If jitter persists, it can hold an early frame for up to 2 ms in the preview or fullscreen. Rendering starts before the wait, so upscaling can use that time. Stable feeds skip the wait. Turn sync off to use the next available presentation slot.
 
-**Output → Motion & sync → Steady fullscreen cadence** gives early frames more time to absorb jitter when the display refreshes two, three or four times per capture. For 59.94 or 60 FPS, try 120, 180 or 240 Hz. The limit is half a capture interval or 8 ms, whichever is shorter. This option requires display sync on and frame generation **Off**. Windows keeps its selected display mode.
+**Output → Motion & sync → Steady fullscreen cadence** gives early frames more time to absorb jitter when the display refreshes two, three or four times per capture. For 59.94 or 60 FPS, try 120, 180 or 240 Hz. With frame generation off, ordinary jitter correction allows up to half a capture interval or 8 ms, whichever is shorter. Leave display sync on. Windows keeps its selected display mode.
+
+Some capture cards deliver a run of 16 ms frames followed by a 32 ms interval. With **Smooth** or **Steady fullscreen cadence**, Xeno recognizes this pattern from both timestamps and arrivals. It spaces early frames around the source rate and can hold one for up to 13.5 ms. A newer arrival can interrupt the wait. Regular delivery, a clock discontinuity or a mode change releases the correction. A stable display clock can move a submission earlier. This cannot replace missing source frames. Choose **Instant** to skip pacing waits.
 
 Choose **Output → Frame generation**. Generation supports input up to 1080p. With automatic duplicate removal, a 2× multiplier targets 60 FPS for a 30 FPS game captured at 60 FPS and 120 FPS for genuine 60 FPS motion. The GPU and display must sustain the target.
 
@@ -98,6 +109,10 @@ Use the forced modes for a known 30 FPS game when capture noise prevents reliabl
 - **VFG Medium flow resolution** offers the default 540p and experimental 720p, 864p and 1080p choices. It changes motion estimation for Medium phases only. Higher settings can improve a moving edge at additional GPU cost. These choices require the optional Video Effects runtime. Xeno sets a temporary process environment variable during Medium inference for custom sizes and leaves existing overrides alone.
 - **DLSS 2×, 3×, 4× and 6×** use NVIDIA Frame Generation on supported hardware. Performance mode requests lighter blending. The driver and GPU determine available multipliers.
 - **RIFE 2×** uses 4.26 and **3×** uses 4.22 Lite through DirectML. With hardware optical flow, Xeno can run the neural pass at 640×360 for 1080p input and reconstruct at source resolution. This saves GPU time but fine motion may lose detail.
+
+With generation enabled, Steady uses the same recurring capture pattern to schedule intermediate frames at full source rate. Interpolation still adds delay. If too many captures are replaced before they can be used, Xeno tries a lower supported multiplier where available. If playback still falls behind or motion analysis repeatedly exceeds its time budget, Xeno shows source frames for two seconds and then retries with a fresh pair.
+
+**Picture & HUD → Protect HUD text** is on by default for all preview modes. At capture size or larger, the final pass restores narrow, high-contrast strokes from the original capture. Generated images check both original frames for changes. This is a pixel filter and can also affect fine scenery. Disable it if textures look too sharp. When shrinking the preview, Xeno keeps the normal reduction filter.
 
 Try **Auto-detect HUD edges** during frame generation if text or icons wobble. Xeno looks for high-contrast edges that stay in place across two source frames. It can also hold stationary scenery or miss animated and translucent graphics. Leave it off to avoid the extra GPU work.
 
@@ -127,7 +142,9 @@ Setup downloads [NVIDIA’s Windows nvidia-vfx 0.2.0.0 package](https://pypi.nvi
 
 The per-user install lives in `%LOCALAPPDATA%\Xeno Capture\VideoEffects\1.3.0.0`. The original terms and notices are under `nvidia_vfx-0.2.0.0.dist-info\licenses\packaging` there. Choose **VFG setup** in the same spot to verify the installation. To remove it, close all Xeno instances and remove only that version folder. For a damaged install, move the version folder aside before retrying. Local builds that already include the matching runtime use their own files first.
 
-Frame generation adapts its scheduling margin to the measured GPU work and skips expired output phases. On high-refresh displays, Xeno can reduce the multiplier when presentation repeatedly misses its target. The status shows the active rate. Changing generation mode, refresh rate, or the selected upscaler rechecks the rate. Byte-identical capture repeats bypass motion analysis and reuse completed Normal or RTX upscaling output. For advertised NV12 capture modes, preview uploads the native format directly and uses full-resolution brightness edges to reduce color bleed between rows. Fine color detail lost during capture cannot always be reconstructed. An incompatible negotiation or first frame falls back to RGB conversion.
+Frame generation adapts its scheduling margin to the measured GPU work and skips expired output phases. On high-refresh displays, Xeno can reduce the multiplier when presentation repeatedly misses its target. The status shows the active rate. Changing generation mode, refresh rate, or the selected upscaler rechecks the rate. Byte-identical capture repeats bypass motion analysis and reuse completed Normal or RTX upscaling output. With standard motion, DLSS and DLAA reset temporal history after a large, widespread brightness jump or a break in capture timestamps.
+
+For capture cards offering **YUY2**, try that format for fine colored text and horizontal lines. Xeno uploads packed 4:2:2 to the GPU, preserving separate color samples for every row. **NV12** uses less input bandwidth and uses full-resolution brightness edges to reduce color bleed between rows. Choose the format that sustains the desired source frame rate. An incompatible negotiation or first frame falls back to Windows RGB conversion.
 
 ## Start playing
 

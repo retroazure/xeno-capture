@@ -270,6 +270,29 @@ internal static class FrameGenerationPolicy
         return now < PhaseExpiry(due, interval) ? 0 : (int)Math.Min(multiplier, (late + interval / 10) / interval);
     }
 }
+
+// Count overwritten pending captures, not duplicate filtering, clock jitter,
+// HDMI gaps or a deliberately low game frame rate.
+internal struct GenerationDeliveryBudget
+{
+    int samples, replacements;
+    internal bool Overloaded(bool replaced, long capturePeriod, long contentPeriod)
+    {
+        // A 30 FPS game carried in a 60 Hz stream deliberately replaces
+        // packets between distinct images. They are not missed deadlines.
+        if (capturePeriod != contentPeriod)
+        {
+            this = default;
+            return false;
+        }
+        if (replaced) replacements++;
+        if (++samples < 12) return false;
+        bool overloaded = replacements >= 4;
+        this = default;
+        return overloaded;
+    }
+}
+
 // Observe accepted presentations, since the monitor's advertised refresh
 // does not guarantee that DXGI can sustain that rate on this output path.
 internal struct HighRateCadence

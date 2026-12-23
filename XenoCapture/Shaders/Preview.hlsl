@@ -18,6 +18,19 @@ float3 decodeVideo(float y, float2 uv, bool fullRange, bool bt601) {
  float blue=bt601?1.772:1.8556;
  return float3(y+k.x*cc.y*gain,y-(k.y*cc.x+k.z*cc.y)*gain,y+blue*cc.x*gain);
 }
+// One RGBA texel holds Y0 U Y1 V. Chroma is co-sited with the left
+// pixel. Keep both luma samples exact, including the last pair on a row.
+float4 UnpackYuy2(float4 pos:SV_POSITION):SV_TARGET {
+ uint width, height;
+ image.GetDimensions(width, height);
+ uint x = (uint)pos.x, pair = x >> 1;
+ float4 packed = image.Load(int3(pair, (uint)pos.y, 0));
+ float2 next = image.Load(int3(min(pair + 1, width - 1), (uint)pos.y, 0)).ga;
+ bool odd = (x & 1) != 0;
+ float2 uv = odd ? (packed.ga + next) * .5 : packed.ga;
+ return float4(saturate(decodeVideo(odd ? packed.b : packed.r, uv, flags.x >= .5, flags.y > .5)), 1);
+}
+
 // NV12 shares one color sample between two rows. Match their weights to
 // the full-resolution luma edge instead of blending across a text stroke.
 // Retain linear sampling along X, as in 4:2:2, and on smooth gradients.
@@ -202,11 +215,47 @@ float4 Preview(float4 pos:SV_POSITION,float2 uv:TEXCOORD):SV_TARGET {
 #include "HudRegions.hlsli"
 Texture2D unfiltered:register(t2);
 Texture2D unfilteredChroma:register(t3);
+float hudLuma(float3 c) {
+ return (sourceFormat & 1u) ? c.r : dot(c, float3(.2126,.7152,.0722));
+}
+float stroke(float a, float center, float b) {
+ // Opposed edges select narrow strokes and reject a single scenery edge.
+ return max(min(center-a,center-b),min(a-center,b-center));
+}
+float textWeight(int2 p) {
+ int2 last = int2(sourceSize) - 1;
+ float3 raw = unfiltered.Load(int3(p,0)).rgb;
+ float center = hudLuma(raw);
+ float left = hudLuma(unfiltered.Load(int3(max(0,p.x-2),p.y,0)).rgb);
+ float right = hudLuma(unfiltered.Load(int3(min(last.x,p.x+2),p.y,0)).rgb);
+ float top = hudLuma(unfiltered.Load(int3(p.x,max(0,p.y-2),0)).rgb);
+ float bottom = hudLuma(unfiltered.Load(int3(p.x,min(last.y,p.y+2),0)).rgb);
+ float contrast = max(stroke(left,center,right),stroke(top,center,bottom));
+ float weight = smoothstep(.20,.42,contrast);
+ // On generated images t3 contains the other original RGB capture.
+ // Never stamp a moving glyph or an old menu over a changed background.
+ [branch] if ((sourceFormat & 8u) && weight > 0) {
+  float3 delta = abs(raw - unfilteredChroma.Load(int3(p,0)).rgb);
+  weight *= 1 - smoothstep(.025,.075,max(delta.r,max(delta.g,delta.b)));
+ }
+ return weight;
+}
+
 float4 Restore(float4 pos:SV_POSITION,float2 uv:TEXCOORD):SV_TARGET {
  float4 processed = Preview(pos, uv);
- float weight = RegionWeight(uv, sourceSize, areas);
+ float weight = (areas & FixedHudAreas) ? RegionWeight(uv, sourceSize, areas) : 0;
+ float2 footprint = float2(ddx(uv.x),ddy(uv.y)) * sourceSize;
+ float2 sampleUv = uv;
+ // Keep the source pixel footprint when enlarging HUD text. During
+ // reduction the main filter has better coverage than a single raw tap.
+ [branch] if ((areas & 262144u) && all(footprint <= 1.001)) {
+  float2 center = uv * sourceSize;
+  float2 boundary = floor(center + .5);
+  sampleUv = (boundary - .5 + saturate((center - boundary) / footprint + .5)) / sourceSize;
+  weight = max(weight, textWeight(clamp(int2(center), 0, int2(sourceSize)-1)));
+ }
  [branch] if (weight > 0) {
-  float3 raw = unfiltered.SampleLevel(linearClamp,uv,0).rgb;
+  float3 raw = unfiltered.SampleLevel(linearClamp,sampleUv,0).rgb;
   if (sourceFormat & 1u)
    raw = decodeVideo(raw.r,videoChroma(unfiltered,unfilteredChroma,uv,raw.r),(sourceFormat & 2u)!=0,(sourceFormat & 4u)!=0);
   processed.rgb = lerp(processed.rgb, saturate(raw), weight);

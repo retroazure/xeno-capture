@@ -19,7 +19,7 @@ internal interface ICaptureBackend : IDisposable
 // Cancellation wakes its managed wait even when the device has no HDMI signal.
 internal sealed class MediaCaptureBackend(CaptureDevice device, VideoMode? mode, bool nativeVideo, Action<string> progress) : ICaptureBackend
 {
-    sealed class NativeVideoBufferException() : InvalidOperationException("The capture driver returned an incompatible NV12 buffer.");
+    sealed class NativeVideoBufferException() : InvalidOperationException("The capture driver returned an incompatible YUV buffer.");
     const uint ReadError = 0x1, EndOfStream = 0x2, MediaTypeChanged = 0x30;
     Com? source, reader;
     SourceReaderCallback? callback;
@@ -39,7 +39,7 @@ internal sealed class MediaCaptureBackend(CaptureDevice device, VideoMode? mode,
         var opened = CaptureDevices.Open(device);
         source = opened;
         captureCancellation = cancellation;
-        bool useNative = nativeVideo && !device.Audio && mode?.Subtype == Keys.Nv12;
+        bool useNative = nativeVideo && !device.Audio && (mode?.Subtype == Keys.Nv12 || mode?.Subtype == Keys.Yuy2);
         try { ConfigureReader(opened, useNative); }
         catch (Exception error) when (useNative && !cancellation.IsCancellationRequested
             && error is COMException or ArgumentException or InvalidOperationException)
@@ -60,8 +60,8 @@ internal sealed class MediaCaptureBackend(CaptureDevice device, VideoMode? mode,
         using var attrs = Native.Attributes(); attrs.U32(Keys.LowLatency, 1); attrs.U32(Keys.ReaderDoesNotShutdownSource, 1);
         callback = new SourceReaderCallback(captureCancellation);
         callback.Attach(attrs);
-        Layout = useNative ? PixelLayout.Nv12 : PixelLayout.Bgr32;
-        if (!device.Audio && Layout != PixelLayout.Nv12) { attrs.U32(Keys.AdvancedProcessing, 1); attrs.U32(Keys.Hardware, 1); }
+        Layout = !useNative ? PixelLayout.Bgr32 : mode!.Subtype == Keys.Yuy2 ? PixelLayout.Yuy2 : PixelLayout.Nv12;
+        if (!device.Audio && !useNative) { attrs.U32(Keys.AdvancedProcessing, 1); attrs.U32(Keys.Hardware, 1); }
         progress("creating source reader"); reader = Native.Reader(opened, attrs);
         captureCancellation.ThrowIfCancellationRequested();
         Native.Select(reader, Keys.AllStreams, false); Native.Select(reader, Stream, true);
@@ -70,10 +70,15 @@ internal sealed class MediaCaptureBackend(CaptureDevice device, VideoMode? mode,
             using var selected = Native.MediaType(reader, Stream, mode.Index) ?? throw new InvalidOperationException("This capture format is no longer available.");
             progress("selecting native format"); Native.SetType(reader, Stream, selected);
         }
-        using var requested = Native.Type(); requested.Guid(Keys.Major, device.Audio ? Keys.Audio : Keys.Video);
-        requested.Guid(Keys.Subtype, device.Audio ? Keys.Pcm : Layout == PixelLayout.Nv12 ? Keys.Nv12 : Keys.Rgb32);
-        if (device.Audio) requested.U32(Keys.Bits, 16);
-        progress("setting output format"); if (Layout != PixelLayout.Nv12 || device.Audio) Native.SetType(reader, Stream, requested);
+        if (!useNative)
+        {
+            using var requested = Native.Type();
+            requested.Guid(Keys.Major, device.Audio ? Keys.Audio : Keys.Video);
+            requested.Guid(Keys.Subtype, device.Audio ? Keys.Pcm : Keys.Rgb32);
+            if (device.Audio) requested.U32(Keys.Bits, 16);
+            progress("setting output format");
+            Native.SetType(reader, Stream, requested);
+        }
         UpdateMediaFormat(reader, false);
         captureCancellation.ThrowIfCancellationRequested();
     }
@@ -94,13 +99,14 @@ internal sealed class MediaCaptureBackend(CaptureDevice device, VideoMode? mode,
         else
         {
             var (w, h) = Keys.Unpair(actual.U64(Keys.Size));
-            if (w < 1 || h < 1 || w > 7680 || h > 4320 || (Layout == PixelLayout.Nv12 && ((w | h) & 1) != 0))
+            if (w < 1 || h < 1 || w > 7680 || h > 4320 || !Layout.ValidSize(w, h))
                 throw new InvalidOperationException("Invalid negotiated frame dimensions.");
-            var expected = Layout == PixelLayout.Nv12 ? Keys.Nv12 : Keys.Rgb32;
+            var expected = Layout == PixelLayout.Bgr32 ? Keys.Rgb32 : mode!.Subtype;
             if (refresh && (w != width || h != height || subtype != expected))
                 throw new InvalidOperationException("The HDMI input changed resolution or pixel format. Reconnect to select its new format.");
-            int pitch = unchecked((int)actual.Get32(Keys.Stride, (uint)(w * (Layout == PixelLayout.Nv12 ? 1 : 4))));
-            if (Layout == PixelLayout.Nv12 && (subtype != expected || pitch < w)) throw new NativeVideoBufferException();
+            int rowBytes = w * Layout.PixelStride();
+            int pitch = unchecked((int)actual.Get32(Keys.Stride, (uint)rowBytes));
+            if (Layout != PixelLayout.Bgr32 && (subtype != expected || pitch < rowBytes)) throw new NativeVideoBufferException();
             if (subtype != expected) throw new InvalidOperationException("The capture device returned an unsupported output format.");
             width = w;
             height = h;
@@ -115,7 +121,7 @@ internal sealed class MediaCaptureBackend(CaptureDevice device, VideoMode? mode,
     public Packet? Read()
     {
         try { return ReadPacket(); }
-        catch (NativeVideoBufferException) when (firstTimestamp == null && Layout == PixelLayout.Nv12)
+        catch (NativeVideoBufferException) when (firstTimestamp == null && Layout != PixelLayout.Bgr32)
         {
             // Confirm the driver's first actual buffer before committing its
             // layout to the preview or a source-format recording.
@@ -146,7 +152,7 @@ internal sealed class MediaCaptureBackend(CaptureDevice device, VideoMode? mode,
             {
                 if (!VideoCopyLayout.TryCreate(Layout, width, height, stride, length, out var copy))
                 {
-                    if (Layout == PixelLayout.Nv12) throw new NativeVideoBufferException();
+                    if (Layout != PixelLayout.Bgr32) throw new NativeVideoBufferException();
                     throw new InvalidOperationException("Invalid video buffer from the capture driver.");
                 }
                 packet = new(copy.Length, false, width, height, Layout) { FullRange = fullRange, Bt601 = bt601 };
@@ -186,14 +192,15 @@ internal sealed class MediaCaptureBackend(CaptureDevice device, VideoMode? mode,
         {
             copy = default;
             bool nv12 = layout == PixelLayout.Nv12;
-            if (width is < 1 or > 7680 || height is < 1 or > 4320 || (nv12 && ((width | height) & 1) != 0))
+            if (width is < 1 or > 7680 || height is < 1 or > 4320 || !layout.ValidSize(width, height))
                 return false;
 
-            int rowBytes = width * (nv12 ? 1 : 4), rows = nv12 ? height * 3 / 2 : height;
-            // Lock can provide a tightly packed NV12 view despite a padded native stride.
-            int pitch = nv12 && length == rowBytes * rows ? rowBytes : stride;
+            int rowBytes = width * layout.PixelStride(), rows = nv12 ? height * 3 / 2 : height;
+            // Lock can provide a tightly packed YUV view despite a padded native stride.
+            if (layout != PixelLayout.Bgr32 && stride < rowBytes) return false;
+            int pitch = layout != PixelLayout.Bgr32 && length == rowBytes * rows ? rowBytes : stride;
             long spacing = Math.Abs((long)pitch);
-            if ((nv12 && pitch < rowBytes) || spacing < rowBytes || spacing * (rows - 1) + rowBytes > length)
+            if (spacing < rowBytes || spacing * (rows - 1) + rowBytes > length)
                 return false;
 
             copy = new(rowBytes, rows, pitch);

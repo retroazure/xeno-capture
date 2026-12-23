@@ -15,7 +15,16 @@ internal sealed partial class Direct3DHost
 
         SourceFramePacing sourcePacing;
         FullscreenSourceCadence steadyCadence;
+        GeneratedDisplayTiming sourceTiming;
         bool sourcePacingTimerUnavailable;
+
+        long CaptureDeadline(Packet frame, bool steady)
+        {
+            long due = steadyCadence.Deadline(frame.Time, frame.Duration, consumedArrival, refreshHz, steady);
+            if (!steady || consumedDeadline == 0 ||
+                (previousMode != FrameGenerationMode.Off && !Renderer.GenerationCoolingDown)) return due;
+            return sourceTiming.ReleaseSource(consumedDeadline, frame.Duration, refreshHz, lastPresentedAt);
+        }
 
         readonly record struct SourceSettings(long Viewport, long Duration, PreviewUpscaler Upscaler,
             double Sharpness, AiVideoSettings Ai, DlssSettings Dlss, float Strength, FrameRepair Restore, bool Smoothing);
@@ -74,21 +83,22 @@ internal sealed partial class Direct3DHost
             var settings = automatic ? new SourceSettings(Volatile.Read(ref host.viewportChangedAt), frame.Duration,
                 host.Upscaler, host.Sharpness, Renderer.AiVideo, Renderer.Dlss, Renderer.EffectStrength,
                 Renderer.RestoreAreas, Renderer.EdgeSmoothing) : default;
-            if (automatic && settings == lastSourceSettings && frame.IsExactVideoRepeatOf(lastSource))
+            var compared = automatic && settings == lastSourceSettings ? lastSource : null;
+            if (compared != null && frame.IsExactVideoRepeatOf(compared))
             {
                 Interlocked.Increment(ref host.skippedCaptureDuplicates);
                 return;
             }
-            ClearSourceHistory();
-
             bool steady = useCaptureCadence && steadySource && FullscreenSourceCadence.RefreshInterval(frame.Duration, refreshHz) != 0;
             if (steady) host.DiagnosticSteadySourceDraw?.Invoke();
             long sourceDue = useCaptureCadence
-                ? steadyCadence.Deadline(frame.Time, frame.Duration, consumedArrival, refreshHz, steady)
+                ? CaptureDeadline(frame, steady)
                 : prepareAhead ? SourcePacingDeadline(frame, consumedArrival, LastSourceDisplayTime(), prepareAhead: true) : 0;
 
             long featureCreations = Renderer.VsrFeatureCreations;
-            if (!DrawSourceFrame(frame, prediction, predicting, !entryAnimating, ref predictionInterval)) return;
+            bool drawn = DrawSourceFrame(frame, prediction, predicting, !entryAnimating, ref predictionInterval, compared);
+            ClearSourceHistory();
+            if (!drawn) return;
             predictionDue = 0;
             predictionShown = false;
             host.DiagnosticAfterSourceDraw?.Invoke();
@@ -102,7 +112,7 @@ internal sealed partial class Direct3DHost
             if (newest != null)
             {
                 if (useCaptureCadence)
-                    sourceDue = steadyCadence.Deadline(newest.Time, newest.Duration, consumedArrival, refreshHz, steady);
+                    sourceDue = CaptureDeadline(newest, steady);
                 DrawSourceFrame(newest, prediction, predicting, false, ref predictionInterval);
             }
             if (!IsActive()) return;
@@ -196,7 +206,8 @@ internal sealed partial class Direct3DHost
                     Interlocked.Increment(ref host.emptyWakeups);
         }
 
-        bool DrawSourceFrame(Packet source, PredictionMode mode, bool predicting, bool allowRepeatSkip, ref long interval)
+        bool DrawSourceFrame(Packet source, PredictionMode mode, bool predicting, bool allowRepeatSkip, ref long interval,
+            Packet? compared = null)
         {
             if (mode.Requested)
             {
@@ -218,7 +229,7 @@ internal sealed partial class Direct3DHost
                 }
                 if (Renderer.HasInterpolationFrame) Renderer.ResetInterpolation();
             }
-            Renderer.Draw(source, host.Sharpness, host.Upscaler);
+            Renderer.Draw(source, host.Sharpness, host.Upscaler, compared);
             return true;
         }
 

@@ -20,6 +20,12 @@ internal static class UpscalingDiagnostics
     public static async Task Run(string folder)
     {
         Directory.CreateDirectory(folder);
+        if (Environment.GetCommandLineArgs().Contains("--hud-text-only"))
+        {
+            var data = await Task.Run(CheckHudText);
+            await File.WriteAllTextAsync(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(data));
+            return;
+        }
         if (Environment.GetCommandLineArgs().Contains("--nv12-detail"))
         {
             var detail = await Task.Run(() =>
@@ -84,6 +90,8 @@ internal static class UpscalingDiagnostics
             Reject(63, 4, 4, PixelLayout.Bgr32);
             Reject(23, 4, 4, PixelLayout.Nv12);
             Reject(24, 3, 4, PixelLayout.Nv12);
+            Reject(31, 4, 4, PixelLayout.Yuy2);
+            Reject(32, 3, 4, PixelLayout.Yuy2);
             Reject(64, 4, 4, (PixelLayout)255);
             using var valid = new Packet(24, false, 4, 4, PixelLayout.Nv12);
             valid.Bytes.AsSpan(0, valid.Length).Fill(128);
@@ -176,6 +184,7 @@ internal static class UpscalingDiagnostics
         checks["standardFullscreenDetail"] = CheckFullscreenDetail();
         checks["fullscreenPixelCoverage"] = CheckFullscreenPixelCoverage();
         checks["nv12ColorDetail"] = CheckNv12Detail(folder);
+        checks["yuy2ColorDetail"] = CheckPackedColor();
         Mark("NV12 color and range");
         using (var renderer = new D3DPreview(0, 640, 480))
         using (var frame = new Packet(320 * 240 * 3 / 2, false, 320, 240, PixelLayout.Nv12))
@@ -545,6 +554,103 @@ internal static class UpscalingDiagnostics
         return report;
     }
 
+    static object CheckHudText()
+    {
+        using var apartment = new Apartment();
+        using var first = FrameGenerationDiagnostics.Pattern(0, 1280, 720);
+        using var next = FrameGenerationDiagnostics.Pattern(18, 1280, 720);
+        first.Time = Clock.Now;
+        next.Time = first.Time + first.Duration;
+        var checks = new Dictionary<string, object>();
+        // Add one-pixel strokes to the fixed, three-pixel lettering on the pan.
+        foreach (var frame in new[] { first, next })
+            for (int y = 37; y < 60; y++)
+                for (int x = 54; x < 198; x += 12)
+                    Array.Fill(frame.Bytes, (byte)240, (y * 1280 + x) * 4, 3);
+        // One extra glyph vanishes between the two captures.
+        for (int y = 37; y < 60; y++)
+            Array.Fill(first.Bytes, (byte)240, (y * 1280 + 42) * 4, 3);
+
+        static int StrokeError(byte[] pixels)
+        {
+            int error = 0;
+            for (int y = 80; y < 110; y++)
+                for (int x = 54; x < 198; x += 12)
+                    for (int i = 0; i < 2; i++)
+                        error = Math.Max(error, Math.Abs(240 - pixels[(y * 2560 + x * 2 + i) * 4 + 1]));
+            return error;
+        }
+
+        using var repeat = FrameGenerationDiagnostics.Pattern(0, 1280, 720);
+        first.Bytes.AsSpan(0, first.Length).CopyTo(repeat.Bytes);
+        using var renderer = new D3DPreview(0, 2560, 1440)
+        {
+            RetainFullscreenOutput = true, EdgeSmoothing = true, DisableFrameBudgetForDiagnostics = true,
+            Dlss = new(Target: 1, Prescale: 75)
+        };
+        var modes = Enum.GetValues<PreviewUpscaler>().Select(mode => (mode, video: false));
+        foreach (var (mode, video) in modes.Append((PreviewUpscaler.Standard, true)))
+        {
+            string key = video ? "AI Video" : mode.ToString();
+            renderer.AiVideo = video ? new(true, 1440, 3) : AiVideoSettings.Off;
+            renderer.RestoreAreas = FrameRepair.None;
+            renderer.Draw(first, .35, mode);
+            int before = StrokeError(renderer.Readback());
+            renderer.RestoreAreas = FrameRepair.Text;
+            renderer.Draw(repeat, .35, mode);
+            var pixels = renderer.Readback();
+            int after = StrokeError(pixels);
+            Require(after <= 1, $"{key} text error {after}");
+            if (mode == PreviewUpscaler.Dlaa && renderer.DlssActive)
+            {
+                Require(renderer.DlssStatus.Contains("1280×720 · native"), renderer.DlssStatus);
+                renderer.EdgeSmoothing = false;
+                renderer.RedrawFullscreenMotion();
+                Require(pixels.AsSpan().SequenceEqual(renderer.Readback()), "Native DLAA was filtered twice.");
+                renderer.EdgeSmoothing = true;
+            }
+            checks[key] = new { before, after, renderer.DlssStatus, renderer.UsedEnhancedUpscaling,
+                renderer.AiVideoActive, renderer.RtxVideoRequested, renderer.UpscalingFallbackReason };
+        }
+        renderer.AiVideo = AiVideoSettings.Off;
+        Require(renderer.PrepareInterpolation(first) && renderer.PrepareInterpolation(next) && renderer.CanGenerateMidpoint,
+            "Missing HUD test pair.");
+        const int vanished = (80 * 2560 + 42 * 2) * 4;
+        renderer.RestoreAreas = FrameRepair.None;
+        renderer.RenderIntermediate(1, 2, 0, PreviewUpscaler.Performance);
+        var unprotected = renderer.Readback();
+        Require(StrokeError(unprotected) > 10, "The HUD test did not exercise a blurred stroke.");
+        renderer.RestoreAreas = FrameRepair.Text;
+        renderer.RenderIntermediate(1, 2, 0, PreviewUpscaler.Performance);
+        var restored = renderer.Readback();
+        Require(StrokeError(restored) <= 1 && restored[vanished] == unprotected[vanished],
+            "The text filter failed to distinguish static and disappearing glyphs.");
+        for (int n = 2; n <= 4; n++)
+            for (int step = 1; step < n; step++)
+            {
+                var mode = n switch { 2 => PreviewUpscaler.Dlaa, 3 => PreviewUpscaler.Dlss, _ => PreviewUpscaler.Standard };
+                var phase = renderer.RenderIntermediate(step, n, .35, mode);
+                Require(phase.Kind == PresentationKind.Interpolated && StrokeError(renderer.Readback()) <= 1,
+                    $"Text failed in phase {step}/{n}.");
+            }
+        checks["disappearingGlyph"] = "PASS";
+        checks["generatedPhases"] = 6;
+        // Verify the raw-plane path and the packed RGB conversion independently.
+        foreach (var layout in new[] { PixelLayout.Nv12, PixelLayout.Yuy2 })
+        {
+            const int count = 1280 * 720;
+            bool packed = layout == PixelLayout.Yuy2;
+            using var input = new Packet(packed ? count * 2 : count * 3 / 2, false, 1280, 720, layout) { FullRange = true };
+            Array.Fill(input.Bytes, (byte)128, 0, input.Length);
+            for (int i = 0; i < count; i++) input.Bytes[packed ? 2 * i : i] = first.Bytes[4 * i];
+            renderer.Draw(input, 0, PreviewUpscaler.Performance);
+            int error = StrokeError(renderer.Readback());
+            Require(error <= 1, $"{layout} text error {error}.");
+            checks[layout.ToString()] = error;
+        }
+        return checks;
+    }
+
     static object CheckDlss(string folder)
     {
         using var first = TestSignal.Frame(0, 1280, 720);
@@ -592,6 +698,20 @@ internal static class UpscalingDiagnostics
         renderer.Draw(second, 0, PreviewUpscaler.Dlss);
         Require(renderer.DlssActive && renderer.DlssFlowEvaluations == flowCount &&
             renderer.DlssEvaluations == 5, "Zero-vector DLSS did not bypass flow.");
+        renderer.Dlss = new(ScalingMotion: DlssMotion.Auto);
+        using (var flash = new Packet(first.Length, false, first.Width, first.Height, first.Layout))
+        {
+            Array.Clear(flash.Bytes, 0, flash.Length);
+            renderer.Draw(flash, 0, PreviewUpscaler.Dlss);
+            long beforeFlash = renderer.DlssFlowEvaluations;
+            using var white = new Packet(first.Length, false, first.Width, first.Height, first.Layout);
+            Array.Fill(white.Bytes, (byte)255, 0, white.Length);
+            renderer.Draw(white, 0, PreviewUpscaler.Dlss);
+            Require(renderer.DlssActive && renderer.DlssFlowEvaluations == beforeFlash, "DLSS reused flow across a flash.");
+            renderer.Draw(second, 0, PreviewUpscaler.Dlss);
+            renderer.Draw(third, 0, PreviewUpscaler.Dlss);
+            Require(renderer.DlssFlowEvaluations > beforeFlash, "DLSS flow did not resume after the cut.");
+        }
         var presets = new List<string>();
         for (int model = 0; model < 3; model++)
         {
@@ -722,6 +842,37 @@ internal static class UpscalingDiagnostics
             source.Bytes.AsSpan(0, source.Length).CopyTo(copy.Bytes);
             return copy;
         }
+    }
+
+    static object CheckPackedColor()
+    {
+        const int w = 192, h = 108;
+        using var renderer = new D3DPreview(0, w, h);
+        using var input = new Packet(w * h * 2, false, w, h, PixelLayout.Yuy2);
+        int worst = 0;
+        for (int step = 0; step < 8; step++)
+        {
+            input.FullRange = (step & 1) != 0;
+            input.Bt601 = (step & 2) != 0;
+            for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x += 2)
+            {
+                int i = 2 * (y * w + x);
+                bool edge = x < w / 2 + step * 2;
+                input.Bytes[i] = (byte)(edge ? 16 : 200);
+                input.Bytes[i + 1] = (byte)((y & 1) == 0 ? 80 : 160);
+                input.Bytes[i + 2] = (byte)(edge ? 235 : 92);
+                input.Bytes[i + 3] = (byte)(edge ? 152 : 96);
+            }
+            using var reference = PixelConversion.ToBgra(input);
+            renderer.Draw(input, 0);
+            var actual = renderer.Readback();
+            for (int i = 0; i < reference.Length; i++)
+                worst = Math.Max(worst, Math.Abs(actual[i] - reference.Bytes[i]));
+            renderer.Draw(reference, 0); // Switch layouts on the same renderer.
+        }
+        if (worst > 1) throw new InvalidOperationException($"YUY2 preview and snapshot differ by {worst}.");
+        return new { maxChannelError = worst, cases = 8 };
     }
 
     static object CheckNv12Detail(string folder)
@@ -936,13 +1087,15 @@ internal static class UpscalingDiagnostics
             main.DiagnosticApplySettingsJson(legacy);
             Require(main.DiagnosticUpscaler == PreviewUpscaler.Standard && main.DiagnosticEmbedded.Upscaler == PreviewUpscaler.Standard, "Older settings did not retain Standard preview.");
             main.HudArea.SelectedIndex = 6;
+            Require(main.DiagnosticEmbedded.ProtectHudText, "Legacy settings lost automatic text protection.");
+            main.ProtectHudText.IsChecked = false;
             main.HudCenter.IsChecked = main.HudLowerRight.IsChecked = main.RestoreHud.IsChecked = true;
             string multiple = main.DiagnosticSettingsJson;
             main.DiagnosticApplySettingsJson(legacy);
-            Require(!main.DiagnosticEmbedded.RestoreHud && (main.DiagnosticEmbedded.Repair & FrameRepair.FixedAreas) == 0,
+            Require(main.DiagnosticEmbedded.ProtectHudText && !main.DiagnosticEmbedded.RestoreHud && (main.DiagnosticEmbedded.Repair & FrameRepair.FixedAreas) == 0,
                 "Older settings enabled area restoration.");
             main.DiagnosticApplySettingsJson(multiple);
-            Require(main.DiagnosticEmbedded.RestoreHud && main.HudRegions.Visibility == Visibility.Visible &&
+            Require(!main.DiagnosticEmbedded.ProtectHudText && main.DiagnosticEmbedded.RestoreHud && main.HudRegions.Visibility == Visibility.Visible &&
                 (main.DiagnosticEmbedded.Repair & FrameRepair.HudRegions) == (FrameRepair)(17 << 13),
                 "Multiple protected areas were not restored.");
             main.DiagnosticApplySettingsJson(legacy);

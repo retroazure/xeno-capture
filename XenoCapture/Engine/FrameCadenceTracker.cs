@@ -26,13 +26,13 @@ internal sealed class FrameCadenceTracker
         }
 
         var bytes = frame.Bytes;
-        bool nv12 = layout == PixelLayout.Nv12;
+        bool yuv = layout != PixelLayout.Bgr32;
         int changed = 0, sample = 0;
         foreach (int row in sampleRows)
             foreach (int column in sampleColumns)
             {
                 int offset = row + column;
-                byte luma = nv12 ? bytes[offset]
+            byte luma = yuv ? bytes[offset]
                     : (byte)((bytes[offset] * 19 + bytes[offset + 1] * 183 + bytes[offset + 2] * 54) >> 8);
                 if (Math.Abs(luma - previous[sample]) > 3) changed++;
                 previous[sample++] = luma;
@@ -58,7 +58,7 @@ internal sealed class FrameCadenceTracker
         width = frameWidth;
         height = frameHeight;
         layout = pixelLayout;
-        int pixelBytes = layout == PixelLayout.Nv12 ? 1 : 4;
+        int pixelBytes = layout.PixelStride();
         for (int x = 0; x < Columns; x++)
             sampleColumns[x] = ((2 * x + 1) * width / (2 * Columns)) * pixelBytes;
         for (int y = 0; y < Rows; y++)

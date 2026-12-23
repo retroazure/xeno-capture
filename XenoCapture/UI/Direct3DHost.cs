@@ -18,7 +18,11 @@ internal sealed partial class Direct3DHost : HwndHost
     readonly AutoResetEvent signal = new(false);
 
     readonly TaskCompletionSource completed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    Packet? latest;long latestArrival;
+    Packet? latest;
+    long latestArrival;
+    QuantizedSourceClock captureClock;
+    long latestDeadline;
+    bool replacedPendingFrame;
     bool waitingForSourcePacing;
     readonly FrameCadenceTracker cadence=new();
     Thread? renderer;TaskCompletionSource? inactiveWaiter;
@@ -107,6 +111,7 @@ internal sealed partial class Direct3DHost : HwndHost
     internal long VerifiedPanPairs;
     internal volatile FrameRepair Repair = FrameRepair.Refine;
     internal volatile bool RestoreHud;
+    internal volatile bool ProtectHudText;
     internal volatile int MediumFlowHeight = 540;
     DlssSettings dlss = DlssSettings.Default;
     internal DlssSettings Dlss
@@ -174,6 +179,8 @@ internal sealed partial class Direct3DHost : HwndHost
     {
         latest?.Dispose();
         latest = null;
+        captureClock = default;
+        latestDeadline = 0;
         cadence.Reset();
         halfRateTime = null;
     }
@@ -241,7 +248,7 @@ internal sealed partial class Direct3DHost : HwndHost
             AiVideo is not { Enabled: true, OutputHeight: 0 } || !FullscreenViewportReady()) return;
         lock (gate)
         {
-            if (!stopping && active && latest?.Layout == PixelLayout.Nv12) signal.Set();
+            if (!stopping && active && latest?.Layout is PixelLayout.Nv12 or PixelLayout.Yuy2) signal.Set();
         }
     }
 
@@ -293,10 +300,22 @@ internal sealed partial class Direct3DHost : HwndHost
             if (duplicates == DuplicateMode.Automatic &&
                 FrameGeneration is not (FrameGenerationMode.Off or FrameGenerationMode.RecoverGaps)) cadence.Observe(frame);
             bool wake = latest == null || waitingForSourcePacing;
+            replacedPendingFrame = latest != null;
             latest?.Dispose();
             latest = frame.Retain();
             if (halfRate && FrameGeneration == FrameGenerationMode.Off) latest.Duration *= 2;
             latestArrival = Clock.Now;
+            // Learn from deliveries, including frames that the renderer might
+            // replace while busy. Only the newest packet and its deadline survive.
+            latestDeadline = 0;
+            if (isFullscreen && smoothSourcePacing && !halfRate)
+            {
+                long due = captureClock.Deadline(frame.Time, frame.Duration, latestArrival);
+                // Switching Steady on can use a clock already learned during
+                // ordinary sync without delaying any ordinary presentations.
+                if (steadyFullscreenPacing && captureClock.Locked) latestDeadline = due;
+            }
+            else captureClock = default;
             if (wake) signal.Set();
         }
     }

@@ -25,7 +25,7 @@ internal static class RenderPerformanceDiagnostics
             construction.Add(clock.Elapsed.TotalMilliseconds);
         }
         var cases = new List<Dictionary<string, object>>();
-        foreach (var layout in new[] { PixelLayout.Bgr32, PixelLayout.Nv12 })
+        foreach (var layout in new[] { PixelLayout.Bgr32, PixelLayout.Nv12, PixelLayout.Yuy2 })
         foreach (int outputHeight in new[] { 1080, 2160 })
         {
             int outputWidth = outputHeight * 16 / 9;
@@ -248,7 +248,17 @@ internal static class RenderPerformanceDiagnostics
 
     static Packet Pattern(int width, int height, PixelLayout layout)
     {
-        var frame = new Packet(width * height * (layout == PixelLayout.Nv12 ? 3 : 8) / 2, false, width, height, layout);
+        int bytes = layout == PixelLayout.Nv12 ? width * height * 3 / 2 : width * height * layout.PixelStride();
+        var frame = new Packet(bytes, false, width, height, layout);
+        if (layout == PixelLayout.Yuy2)
+        {
+            for (int i = 0; i < frame.Length; i += 2)
+            {
+                frame.Bytes[i] = (byte)(16 + (i / 2 % width * 31 + i / 2 / width * 17) % 220);
+                frame.Bytes[i + 1] = (byte)(90 + i % 57);
+            }
+            return frame;
+        }
         if (layout == PixelLayout.Nv12)
         {
             for (int y = 0; y < height; y++)

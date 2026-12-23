@@ -41,7 +41,27 @@ internal readonly record struct VideoFrameRate(int Numerator, int Denominator)
     }
 }
 
-internal enum PixelLayout { Bgr32, Nv12 }
+internal enum PixelLayout { Bgr32, Nv12, Yuy2 }
+
+internal static class PixelLayoutExtensions
+{
+    // Distance between adjacent luma samples (or RGB pixels) in the first plane.
+    internal static int PixelStride(this PixelLayout layout) => layout switch
+    {
+        PixelLayout.Bgr32 => 4,
+        PixelLayout.Nv12 => 1,
+        PixelLayout.Yuy2 => 2,
+        _ => throw new ArgumentOutOfRangeException(nameof(layout))
+    };
+
+    internal static bool ValidSize(this PixelLayout layout, int width, int height) => layout switch
+    {
+        PixelLayout.Bgr32 => true,
+        PixelLayout.Nv12 => ((width | height) & 1) == 0,
+        PixelLayout.Yuy2 => (width & 1) == 0,
+        _ => false
+    };
+}
 internal sealed class Packet : IDisposable
 {
     sealed class Storage
@@ -113,7 +133,7 @@ internal sealed class Packet : IDisposable
         if (Length >= 4096)
         {
             int middle = Layout == PixelLayout.Nv12 ? Length / 3 : Length / 2;
-            int row = Layout == PixelLayout.Nv12 ? Width : Width * 4;
+            int row = Width * Layout.PixelStride();
             int center = middle + row / 2;
             if ((uint)center <= (uint)(Length - 64) &&
                 !current.Slice(center, 64).SequenceEqual(prior.Slice(center, 64))) return false;
@@ -128,12 +148,8 @@ internal sealed class Packet : IDisposable
         if (Audio || Width is <= 0 or > 16384 || Height is <= 0 or > 16384)
             throw new ArgumentException("Invalid video dimensions or packet type.");
         int pixels = Width * Height;
-        int required = Layout switch
-        {
-            PixelLayout.Bgr32 => pixels * 4,
-            PixelLayout.Nv12 when ((Width | Height) & 1) == 0 => pixels + pixels / 2,
-            _ => throw new ArgumentException("Invalid video layout or chroma dimensions.")
-        };
+        if (!Layout.ValidSize(Width, Height)) throw new ArgumentException("Invalid video layout or chroma dimensions.");
+        int required = Layout == PixelLayout.Nv12 ? pixels + pixels / 2 : pixels * Layout.PixelStride();
         if (Length < required) throw new ArgumentException("Incomplete video frame.");
     }
     public Packet Retain()

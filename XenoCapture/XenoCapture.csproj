@@ -31,6 +31,7 @@
   <ItemGroup>
     <EmbeddedResource Include="Shaders\PreviewVertex.cso" LogicalName="XenoCapture.Preview.Vertex" />
     <EmbeddedResource Include="Shaders\PreviewPixel.cso" LogicalName="XenoCapture.Preview.Pixel" />
+    <EmbeddedResource Include="Shaders\PreviewYuy2.cso" LogicalName="XenoCapture.Preview.Yuy2" />
     <EmbeddedResource Include="Shaders\PreviewAiPixel.cso" LogicalName="XenoCapture.Preview.AiPixel" />
     <EmbeddedResource Include="Shaders\PreviewHud.cso" LogicalName="XenoCapture.Preview.Hud" />
     <EmbeddedResource Include="Shaders\PreviewAiHud.cso" LogicalName="XenoCapture.Preview.AiHud" />

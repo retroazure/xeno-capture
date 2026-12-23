@@ -42,7 +42,8 @@ internal sealed class HdmiMotionTiming
                 for (int x = 0; x < Columns; x++)
                 {
                     int pixel = row + (2 * x + 1) * frame.Width / (2 * Columns);
-                    int luma = frame.Layout == PixelLayout.Nv12 ? frame.Bytes[pixel] : RgbLuma(frame.Bytes, 4 * pixel);
+                    int luma = frame.Layout == PixelLayout.Bgr32 ? RgbLuma(frame.Bytes, 4 * pixel)
+                        : frame.Bytes[frame.Layout.PixelStride() * pixel];
                     if (Math.Abs(luma - previous[sample]) > 4) changed++;
                     previous[sample++] = luma;
                 }

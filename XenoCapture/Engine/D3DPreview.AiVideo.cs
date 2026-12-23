@@ -124,16 +124,19 @@ internal sealed unsafe partial class D3DPreview
             CheckVsr(rtxApi!.VsrSynchronize(rtxSession), "Complete AI startup before refreshing capture");
     }
 
-    ImageSource UploadProcessedFrame(Packet frame)
+    ImageSource UploadProcessedFrame(Packet frame, Packet? compared, bool temporal)
     {
-        bool duplicate = aiLastUploadRevision == imageUploadRevision && frame.IsExactVideoRepeatOf(aiLastNativeFrame);
-        if (duplicate)
+        // Automatic duplicate removal already compared the whole image. Reuse
+        // that result only when the GPU cache still owns the same capture.
+        var previous = aiLastUploadRevision == imageUploadRevision ? aiLastNativeFrame : null;
+        if (previous != null && !ReferenceEquals(compared?.Bytes, previous.Bytes) && frame.IsExactVideoRepeatOf(previous))
         {
             AiDuplicateUploadsSkipped++;
             return aiLastNativeImage;
         }
 
         var source = UploadFrame(frame);
+        if (temporal && previous != null && BreaksDlssHistory(previous, frame)) dlssLastFrame = 0;
         var retained = frame.Retain();
         aiLastNativeFrame?.Dispose();
         aiLastNativeFrame = retained;

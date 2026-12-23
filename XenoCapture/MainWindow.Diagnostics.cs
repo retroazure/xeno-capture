@@ -192,6 +192,32 @@ public partial class MainWindow
             main.SettingsScroll.ScrollToHome();
             main.UpdateLayout();
             Require(originalSettings == main.DiagnosticSettingsJson, "Expanding controls changed playback settings.");
+            main.PreviewFrameGeneration.SelectedIndex = 1;
+            main.DuplicateFrames.SelectedIndex = (int)DuplicateMode.HalfRate;
+            string custom = main.DiagnosticSettingsJson;
+            foreach (var profile in new[] { PlaybackMode.Instant, PlaybackMode.Balanced, PlaybackMode.Smooth })
+            {
+                main.PlaybackProfile.SelectedIndex = (int)profile;
+                main.UpdateLayout();
+                Require(main.PlaybackProfile.IsTabStop && main.PlaybackProfile.Focusable && main.ProfileHint.IsVisible
+                    && !main.PreviewFrameGeneration.IsEnabled && !main.ManualTiming.IsEnabled
+                    && main.SelectedFrameGeneration == FrameGenerationMode.Off
+                    && main.SelectedSourcePacing == (profile != PlaybackMode.Instant)
+                    && main.SelectedSteadyFullscreenPacing == (profile == PlaybackMode.Smooth)
+                    && main.SelectedDuplicates == (profile == PlaybackMode.Instant ? DuplicateMode.Off : DuplicateMode.Automatic),
+                    $"Incorrect overrides for {profile}.");
+            }
+            Capture("smooth");
+            string savedProfile = main.DiagnosticSettingsJson;
+            main.PlaybackProfile.SelectedIndex = 0;
+            Require(main.DiagnosticSettingsJson == custom, "Custom motion did not survive profile switching.");
+            main.DiagnosticApplySettingsJson(savedProfile);
+            Require(main.PlaybackProfile.SelectedIndex == (int)PlaybackMode.Smooth && main.SelectedSteadyFullscreenPacing,
+                "Saved playback profile was not applied.");
+            main.PlaybackProfile.SelectedIndex = 0;
+            Require(main.ManualTiming.IsEnabled && main.PreviewFrameGeneration.IsEnabled && main.DiagnosticSettingsJson == custom,
+                "Reloading a preset lost the manual settings.");
+            main.DiagnosticApplySettingsJson(originalSettings);
             SwitchTheme();
             Require(main.lightTheme && main.ThemeAction.Text == "Dark mode", "The light-mode toggle did not update.");
             Require(((SolidColorBrush)main.Background).Color == Color.FromRgb(242, 242, 246), "The light palette did not reach the window.");

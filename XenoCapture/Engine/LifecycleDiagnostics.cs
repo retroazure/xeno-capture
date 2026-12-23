@@ -31,6 +31,14 @@ internal static class LifecycleDiagnostics
             && packed.Pitch == 4 && packed.Length == 12
             && !MediaCaptureBackend.VideoCopyLayout.TryCreate(PixelLayout.Nv12, 4, 2, -8, 24, out _),
             "NV12 packed or negative-stride validation was incorrect.");
+        Require(MediaCaptureBackend.VideoCopyLayout.TryCreate(PixelLayout.Yuy2, 4, 3, 12, 32, out var pairs)
+            && pairs.RowBytes == 8 && pairs.RowOffset(2) == 24 && pairs.Length == 24
+            && MediaCaptureBackend.VideoCopyLayout.TryCreate(PixelLayout.Yuy2, 4, 3, 12, 24, out var tight)
+            && tight.Pitch == 8
+            && !MediaCaptureBackend.VideoCopyLayout.TryCreate(PixelLayout.Yuy2, 4, 3, 12, 31, out _)
+            && !MediaCaptureBackend.VideoCopyLayout.TryCreate(PixelLayout.Yuy2, 4, 3, -8, 24, out _)
+            && !MediaCaptureBackend.VideoCopyLayout.TryCreate(PixelLayout.Yuy2, 3, 3, 8, 24, out _),
+            "Packed YUY2 bounds or row placement changed.");
     }
 
     static async Task CheckExistingRecording(string directory)

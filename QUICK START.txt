@@ -13,7 +13,13 @@ Choose a monitor under Output > Fullscreen display, then press Fullscreen or F11
 Move the pointer to the top center to reveal window controls.
 To exit fullscreen, use the top center, top-right corner, Esc or F11.
 If the main window is on another monitor, click Exit fullscreen there.
-Open Motion & sync for duplicate removal, display sync and generation tuning.
+Under Output > Playback, choose Balanced for synced play or Instant for
+the shortest wait. Instant can tear. Try Smooth for uneven fullscreen pans.
+These profiles leave your picture settings alone and turn generation off.
+Choose Custom to restore your saved controls and edit frame generation.
+Open Motion & sync for duplicate removal and display sync.
+If available at your target FPS, try YUY2 for colored text and thin lines.
+NV12 uses less USB bandwidth.
 Open Picture & HUD for sharpness, fullscreen edge smoothing and HUD protection.
 Smoothing is on by default. DLSS and DLAA add Model & motion controls.
 With AI Video enabled, open RTX tuning for pre-scaling and a second pass
@@ -75,7 +81,9 @@ pass or Xeno will keep the first result. Leave it off for lower GPU use.
 DLSS AND DLAA (experimental, supported RTX GPUs)
 Turn AI Video Super Resolution off. Under Preview upscaling, choose DLSS
 Super Resolution for enlargement or DLAA for anti-aliasing. Try model K.
-DLAA defaults to Native. Choose a processing size from 720p through 8K
+Native DLAA uses the capture resolution and skips extra edge smoothing.
+The game's internal resolution is unavailable over HDMI.
+Choose a fixed processing size from 720p through 8K
 to resize before anti-aliasing. DLSS remembers its own Auto or QHD to 8K
 target. Leave DLSS input pre-scale off to retain the most source detail.
 The quality hint leaves the capture resolution unchanged. Xeno estimates
@@ -87,8 +95,10 @@ Sync preview to display is on by default. With frame generation off,
 use a display running at least twice the capture rate. If delivery stays
 uneven, Xeno can hold early frames for up to 2 ms with any upscaler.
 For 59.94 or 60 FPS on a 120, 180 or 240 Hz display, try Steady fullscreen
-cadence to absorb more jitter. It allows up to half a capture interval
-or 8 ms, whichever is shorter. Turn sync off to skip these waits.
+cadence to absorb more jitter. Normal correction allows up to 8 ms.
+On a recurring 16/32 ms device clock, Smooth or Steady can hold an early
+frame up to 13.5 ms. Steady can also time generated frames against this
+pattern. Choose Instant to skip these waits and turn generation off.
 
 EXPERIMENTAL FRAME GENERATION (preview only, off by default)
 Try Adaptive 2x through 8x or Auto to match the display.
@@ -99,6 +109,9 @@ DLSS 2x / 3x / 4x / 6x requires a compatible NVIDIA GPU and driver.
 NVIDIA VFG offers 2x through 8x, Auto and Smooth 2x. Start with Medium.
 VFG Medium flow resolution defaults to 540p. Try 720p, 864p or 1080p
 for more motion detail if your GPU can sustain the target frame rate.
+Picture & HUD > Protect HUD text uses the captured image for thin letters
+at capture size or larger. It works with every upscaler and with generation
+on or off. Turn it off if fine scenery looks too sharp.
 Under Protected HUD areas, choose Multiple areas to combine the center
 and corners. Hold lower subtitle area protects bottom-center captions.
 The background inside each area also stays at the original frame rate.

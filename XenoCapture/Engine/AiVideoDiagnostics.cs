@@ -146,6 +146,7 @@ internal static class AiVideoDiagnostics
         renderer.AiVideo = AiVideoSettings.Off;
         checks["aiGeneratedDirectInput"] = CheckDirectGeneratedInput(renderer);
         checks["aiCachedPredictionDirectInput"] = CheckDirectPredictionInput(renderer);
+        checks["aiPackedDirectInput"] = CheckPackedDirectInput(renderer);
         Stage("fallback and retry");renderer.AiVideo=AiVideoSettings.Off;renderer.Draw(frame,0);var fallback=renderer.Readback();renderer.ForceRtxVideoUnavailable=true;
         renderer.AiVideo=new(true,1440,3);renderer.Draw(frame,0);
         Require(!renderer.AiVideoActive&&renderer.AiVideoFallbackReason!=null&&renderer.RtxVideoSurfaceBytes==0&&fallback.AsSpan().SequenceEqual(renderer.Readback()),"AI failure did not preserve the existing Standard output.");
@@ -324,6 +325,27 @@ internal static class AiVideoDiagnostics
         }
         Require(detailContrast > linearContrast * 1.10, "AI display enlargement did not preserve line contrast.");
         return new { linearError, areaError, linearContrast, detailContrast };
+    }
+
+    static object CheckPackedDirectInput(D3DPreview renderer)
+    {
+        using var frame = new Packet(640 * 360 * 2, false, 640, 360, PixelLayout.Yuy2);
+        for (int i = 0; i < frame.Length; i += 2)
+        {
+            frame.Bytes[i] = (byte)(32 + i % 177);
+            frame.Bytes[i + 1] = (byte)(90 + i % 61);
+        }
+        renderer.AiVideo = new(true, 720, 3);
+        renderer.DisableVsrDirectInputForDiagnostics = true;
+        renderer.Draw(frame, 0);
+        byte[] converted = renderer.ReadbackAiVideo();
+        renderer.DisableVsrDirectInputForDiagnostics = false;
+        long inputs = renderer.VsrDirectInputs;
+        renderer.Draw(frame, 0);
+        Require(renderer.VsrDirectInputs == inputs + 1 && converted.AsSpan().SequenceEqual(renderer.ReadbackAiVideo()),
+            "Direct YUY2 input changed RTX Video output.");
+        renderer.AiVideo = AiVideoSettings.Off;
+        return "pixel identical";
     }
 
     static object CheckDirectGeneratedInput(D3DPreview renderer)

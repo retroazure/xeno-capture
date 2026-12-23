@@ -28,7 +28,7 @@ internal sealed unsafe partial class D3DPreview
             }
 
             int candidate = frameCurrent == 0 ? 1 : 0;
-            CopyToRgb(UploadFrame(frame), frameRgb[candidate]!);
+            CopyToRgb(UploadFrame(frame, convertNext: true), frameRgb[candidate]!);
             frameRgbRevision[candidate] = ++sourceContentRevision;
             framePrevious = delta >= period / 2 && delta <= period * 3 / 2 ? frameCurrent : -1;
             framePreviousTime = frameCurrentTime;
@@ -96,7 +96,8 @@ internal sealed unsafe partial class D3DPreview
             frameForward!.View, frameBackward!.View, frameGenerated!.Attachment, null, null,
             (frameWidth + 15) / 16, (frameHeight + 7) / 8, phase);
         RenderSource(new(frameGenerated.View, null, frameWidth, frameHeight,
-            ContentRevision: ++sourceContentRevision, RtxInput: frameGenerated.Texture), sharpness, upscaler);
+            ContentRevision: ++sourceContentRevision, RtxInput: frameGenerated.Texture), sharpness, upscaler,
+            frameRgb[frameCurrent]!.View, frameRgb[framePrevious]!.View);
         LastUploadDrawMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         return new(frameCurrentTime + ahead, interval, PresentationKind.Predicted);
     }

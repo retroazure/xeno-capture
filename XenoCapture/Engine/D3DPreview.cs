@@ -52,6 +52,8 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         float SourceWidth = 0, float SourceHeight = 0, FrameRepair Areas = FrameRepair.None, uint SourceFormat = 0);
     ShaderParameters previousParameters;
     readonly Com?[] conversionConstants = new Com?[5];
+    GpuSurface? unpacked;
+    Com? yuy2Shader;
     bool parametersValid;long sourceContentRevision,imageUploadRevision;
     static readonly Lazy<byte[]> VertexBytecode = new(() => ShaderBytecode("Preview.Vertex"));
     static readonly Lazy<byte[]> PixelBytecode = new(() => ShaderBytecode("Preview.Pixel"));
@@ -249,7 +251,7 @@ internal sealed unsafe partial class D3DPreview : IDisposable
     }
     readonly record struct ImageSource(Com Color, Com? Chroma, int Width, int Height, PixelLayout Layout = PixelLayout.Bgr32,
         bool FullRange = false, bool Bt601 = false, long ContentRevision = 0, Com? RtxInput = null);
-    ImageSource UploadFrame(Packet frame)
+    ImageSource UploadFrame(Packet frame, bool convertNext = false)
     {
         frame.ValidateVideoBuffer();
         if (aiVideoSettings.SmartActive) smartResolution.Observe(frame);
@@ -262,12 +264,15 @@ internal sealed unsafe partial class D3DPreview : IDisposable
             chroma?.Dispose();
             chroma = null;
             chromaView = null;
+            unpacked?.Dispose();
+            unpacked = null;
             inputWidth = frame.Width;
             inputHeight = frame.Height;
             layout = frame.Layout;
 
             // NV12 uploads luma and interleaved chroma to separate views.
-            image = Texture(inputWidth, inputHeight, layout == PixelLayout.Nv12 ? 61u : 87u, 2, 8, 0x10000);
+            uint format = layout switch { PixelLayout.Nv12 => 61u, PixelLayout.Yuy2 => 28u, _ => 87u };
+            image = Texture(layout == PixelLayout.Yuy2 ? inputWidth / 2 : inputWidth, inputHeight, format, 2, 8, 0x10000);
             imageView = View(image);
             if (layout == PixelLayout.Nv12)
             {
@@ -277,19 +282,27 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         }
         fixed (byte* data = frame.Bytes)
         {
-            Upload(image, data, inputWidth * (layout == PixelLayout.Nv12 ? 1 : 4), inputHeight);
+            Upload(image, data, inputWidth * layout.PixelStride(), inputHeight);
             if (chroma != null) Upload(chroma, data + inputWidth * inputHeight, inputWidth, inputHeight / 2);
         }
         imageUploadRevision++;
-        return new(imageView!, chromaView, inputWidth, inputHeight, layout, frame.FullRange, frame.Bt601, ++sourceContentRevision);
+        var source = new ImageSource(imageView!, chromaView, inputWidth, inputHeight, layout, frame.FullRange, frame.Bt601, ++sourceContentRevision);
+        if (layout != PixelLayout.Yuy2 || convertNext) return source;
+        unpacked ??= new GpuSurface(this, inputWidth, inputHeight, true);
+        CopyToRgb(source, unpacked);
+        return new(unpacked.View, null, inputWidth, inputHeight, ContentRevision: source.ContentRevision,
+            RtxInput: unpacked.Texture);
     }
-    public void Draw(Packet frame, double sharpness, PreviewUpscaler upscaler = PreviewUpscaler.Standard)
+    public void Draw(Packet frame, double sharpness, PreviewUpscaler upscaler = PreviewUpscaler.Standard,
+        Packet? compared = null)
     {
         long start = Stopwatch.GetTimestamp();
         bool enhanced = AiVideo.Enabled || upscaler is PreviewUpscaler.Dlss or PreviewUpscaler.Dlaa || ((upscaler is PreviewUpscaler.Enhanced or PreviewUpscaler.RtxVideo) &&
             width > frame.Width && height > frame.Height);
         if (!enhanced || DiagnosticDisableProcessedCache) ClearAiInputCache();
-        var source = enhanced && !DiagnosticDisableProcessedCache ? UploadProcessedFrame(frame) : UploadFrame(frame);
+        var source = enhanced && !DiagnosticDisableProcessedCache
+            ? UploadProcessedFrame(frame, compared, !AiVideo.Enabled && upscaler is PreviewUpscaler.Dlss or PreviewUpscaler.Dlaa)
+            : UploadFrame(frame);
         RenderSource(source, sharpness, upscaler);
         LastUploadDrawMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
     }
@@ -309,7 +322,8 @@ internal sealed unsafe partial class D3DPreview : IDisposable
 
     internal float EffectStrength { get; set; } = 1;
 
-    void RenderSource(ImageSource source, double sharpness, PreviewUpscaler upscaler)
+    void RenderSource(ImageSource source, double sharpness, PreviewUpscaler upscaler,
+        Com? hudBefore = null, Com? hudAfter = null)
     {
         fullscreenMotionOutput = null;
         var viewport = FittedViewport(source.Width, source.Height);
@@ -365,6 +379,11 @@ internal sealed unsafe partial class D3DPreview : IDisposable
                 displayChroma = null;
                 parameters = new(outputWidth, outputHeight, (float)sharpness, 0, 0, 0);
                 rtxRendered = true;
+                // NGX has already antialiased the native grid. A second diagonal
+                // filter softens fine strokes. Keep sharpening and display fitting.
+                if (dlss && dlssSize is { Dlaa: true } size &&
+                    size.InputWidth == source.Width && size.InputHeight == source.Height)
+                    usePreviewFilters = false;
                 UpscalingFallbackReason = null;
                 if (nisShader != null) DisposeNis();
             }
@@ -417,17 +436,18 @@ internal sealed unsafe partial class D3DPreview : IDisposable
                     ? source.Color : rtxRgb!.View;
             parameters = parameters with { NativeScaleOrSourceMix = Math.Clamp(1 - EffectStrength, 0, 1) };
         }
-        var areas = RestoreAreas & FrameRepair.FixedAreas;
+        var areas = RestoreAreas & (FrameRepair.FixedAreas | FrameRepair.Text);
         if (areas != FrameRepair.None)
         {
             uint format = (source.Layout == PixelLayout.Nv12 ? 1u : 0u) |
-                (source.FullRange ? 2u : 0u) | (source.Bt601 ? 4u : 0u);
+                (source.FullRange ? 2u : 0u) | (source.Bt601 ? 4u : 0u) | (hudAfter != null ? 8u : 0u);
             parameters = parameters with { SourceWidth = source.Width, SourceHeight = source.Height,
                 Areas = areas, SourceFormat = format };
         }
         var output = new PreparedOutput(display, displayChroma, parameters, source.Width, source.Height,
             rtxRendered || DiagnosticAiResampling, usePreviewFilters,
-            areas == FrameRepair.None ? null : source.Color, areas == FrameRepair.None ? null : source.Chroma);
+            areas == FrameRepair.None ? null : hudBefore ?? source.Color,
+            areas == FrameRepair.None ? null : hudAfter ?? source.Chroma);
         DrawPrepared(output, viewport);
         // The renderer owns these views until its next source draw or detach.
         if (RetainFullscreenOutput) fullscreenMotionOutput = output;
@@ -595,6 +615,8 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         hudPixelShader?.Dispose();
         aiHudPixelShader?.Dispose();
         pixelShader?.Dispose();
+        yuy2Shader?.Dispose();
+        unpacked?.Dispose();
         vertexShader?.Dispose();
         ReleaseTarget();
         context?.Dispose();

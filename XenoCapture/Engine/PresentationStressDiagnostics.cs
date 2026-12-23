@@ -40,6 +40,7 @@ internal static class PresentationStressDiagnostics
         CheckSourcePacingPolicy();
         checks["sourcePacingPolicy"] = "pass";
         checks["steadyFullscreenCadencePolicy"] = CheckSteadyFullscreenCadence();
+        checks["quantizedSourceClock"] = CheckQuantizedClock();
         checks["adaptiveSourcePacing"] = CheckAdaptiveSourcePacing();
         void Save() => File.WriteAllText(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(checks, new JsonSerializerOptions { WriteIndented = true }));
         void Stage(string text) => File.WriteAllText(Path.Combine(folder, "stage.txt"), text);
@@ -347,6 +348,52 @@ internal static class PresentationStressDiagnostics
         return cases;
     }
 
+    static object CheckQuantizedClock()
+    {
+        foreach (long period in new long[] { 166_666, 166_833 })
+        {
+            QuantizedSourceClock clock = default;
+            long due = 0, time = 0;
+            for (int i = 0; i <= 235; i++)
+            {
+                time = 1_000_000 + i * period / 160_000 * 160_000;
+                long arrival = time + 7_000 + (i % 3) * 500;
+                long previous = due;
+                due = clock.Deadline(time, period, arrival);
+                if (due < arrival || due - arrival > QuantizedSourceClock.MaximumHold
+                    || (i > 25 && (due - previous is < 135_000 or > 195_000)))
+                    throw new InvalidOperationException("Device clock missed its release budget.");
+            }
+            if (!clock.Locked) throw new InvalidOperationException("Periodic 16/32 ms clock was not recognized.");
+            foreach (long delta in new[] { period, 3 * period, -period })
+            {
+                var test = clock;
+                long arrival = time + delta + 7_000;
+                if (test.Deadline(time + delta, period, arrival) != arrival || test.Locked)
+                    throw new InvalidOperationException("Clock correction survived a changed delivery pattern.");
+            }
+        }
+        GeneratedDisplayTiming grid = default;
+        QuantizedSourceClock jitter = default;
+        for (int i = 0; i <= 49; i++)
+        {
+            long time = 1_000_000 + (i + i / 24) * 160_000L;
+            long arrival = time + (i == 34 ? 90_000 : 0);
+            long due = jitter.Deadline(time, 166_667, arrival);
+            if (i >= 24 && (!jitter.Locked || due < arrival || due - arrival > QuantizedSourceClock.MaximumHold)
+                || i == 34 && due != arrival)
+                throw new InvalidOperationException("Late callback delayed the frame or broke the capture clock.");
+        }
+        for (uint i = 1; i <= 5; i++) grid.Observe(i, i * 41_667, 240);
+        if (grid.ReleaseSource(248_000, 166_666, 240, 80_000) >= 248_000 ||
+            grid.ReleaseSource(980_000, 166_666, 240, 80_000) != 980_000)
+            throw new InvalidOperationException("Source display feedback freshness check failed.");
+        grid.Observe(6, 290_000, 240);
+        if (grid.ReleaseSource(330_000, 166_666, 240, 80_000) != 330_000)
+            throw new InvalidOperationException("Unstable refresh feedback influenced release.");
+        return "pass";
+    }
+
     static object CheckSteadyFullscreenCadence()
     {
         const long period = 166_667, baseTime = 1_000_000, lag = 8_000, jitter = 30_000;
@@ -449,7 +496,8 @@ internal static class PresentationStressDiagnostics
     {
         var args = Environment.GetCommandLineArgs();
         bool fastTurns = args.Contains("--fast-turns");
-        var source = new PacedVideoBackend(1920, 1080, pan: true, fastTurns: fastTurns);
+        bool deviceClock = args.Contains("--clock-pan");
+        var source = new PacedVideoBackend(1920, 1080, pan: true, fastTurns: fastTurns, deviceClock: deviceClock);
         var main = new MainWindow(false, false, (_, _) => new CaptureStream(() => source, TimeSpan.FromSeconds(2)))
             { ShowActivated = false };
         main.Show();
@@ -457,6 +505,10 @@ internal static class PresentationStressDiagnostics
         {
             main.DiagnosticPrepareInput();
             bool vfg = args.Contains("--vfg-2x");
+            if (args.Contains("--adaptive-2x"))
+                main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Adaptive2x);
+            if (args.Contains("--rife-2x"))
+                main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Rife2x);
             if (args.Contains("--adaptive-4x"))
                 main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Adaptive4x);
             if (args.Contains("--adaptive-3x"))
@@ -472,6 +524,7 @@ internal static class PresentationStressDiagnostics
             await main.DiagnosticFullscreenOnDisplay(display.Bounds);
             var host = main.DiagnosticPreview!;
             int preparingFrames = 0;
+            if (args.Contains("--steady-pan")) main.DiagnosticSetSteadyFullscreenPacing(true);
             if (args.Contains("--auto-hud")) main.AutoHud.IsChecked = true;
             if (args.Contains("--restore-hud"))
             {
@@ -520,12 +573,12 @@ internal static class PresentationStressDiagnostics
                 preparingFrames = (int)(main.DiagnosticPresented - before);
                 if (host.AiVideo.Model != model) throw new InvalidOperationException("Wrong RTX model.");
             }
-            if (args.Contains("--dlss-pan"))
+            if (args.Contains("--dlss-pan") || args.Contains("--dlaa-pan"))
             {
                 host.DiagnosticSerialPhases = args.Contains("--serial-phases");
                 if (args.Contains("--fixed-qhd")) main.DlssTarget.SelectedIndex = 1;
                 long before = main.DiagnosticPresented;
-                main.DiagnosticSelectUpscaler(PreviewUpscaler.Dlss);
+                main.DiagnosticSelectUpscaler(args.Contains("--dlaa-pan") ? PreviewUpscaler.Dlaa : PreviewUpscaler.Dlss);
                 var startup = Stopwatch.StartNew();
                 while (!host.DlssActive)
                 {
@@ -539,6 +592,14 @@ internal static class PresentationStressDiagnostics
             if (args.Contains("--dlssg-2x")) await WaitFor(() => host.FrameGenerationStatus.Contains("NVIDIA DLSS-G"));
             await Task.Delay(1500);
             var stamps = new List<long>(2000);
+            var sourceAges = new List<double>(720);
+            var displayed = new List<(uint Present, uint Refresh)>(2000);
+            void RecordDisplay(uint present, uint refresh)
+            {
+                lock (stamps)
+                    if (displayed.Count == 0 || displayed[^1].Present != present)
+                        displayed.Add((present, refresh));
+            }
             long startPans = Interlocked.Read(ref host.VerifiedPanPairs);
             var reasons = new List<object>();
             host.DiagnosticRepeat = (step, reason, confidence, unmatched, generatedFraction) =>
@@ -548,6 +609,8 @@ internal static class PresentationStressDiagnostics
                         reasons.Add(new { index = stamps.Count, step, reason, confidence, unmatched, generatedFraction });
             };
             int repeats = 0, generated = 0;
+            long firstSource = 0, lastSource = 0;
+            int sources = 0;
             void Record(PresentedFrame frame)
             {
                 lock (stamps)
@@ -555,24 +618,48 @@ internal static class PresentationStressDiagnostics
                     stamps.Add(Clock.Now);
                     if (frame.Kind == PresentationKind.Repeated) repeats++;
                     if (frame.Kind == PresentationKind.Interpolated) generated++;
+                    if (frame.Kind == PresentationKind.Source)
+                    {
+                        if (sources++ == 0) firstSource = frame.Time;
+                        lastSource = frame.Time;
+                        sourceAges.Add((stamps[^1] - frame.Time) / 10000.0);
+                    }
                 }
             }
             host.FramePresented += Record;
+            host.DiagnosticDisplayFrame += RecordDisplay;
             try { await Task.Delay(12000); }
-            finally { host.FramePresented -= Record; host.DiagnosticRepeat = null; }
+            finally
+            {
+                host.FramePresented -= Record;
+                host.DiagnosticDisplayFrame -= RecordDisplay;
+                host.DiagnosticRepeat = null;
+            }
             long[] times;
+            double[] ages;
+            uint[] refreshSteps;
             object[] repeatDetails;
             int repeatedFrames, generatedFrames;
             lock (stamps)
             {
                 times = stamps.ToArray();
+                ages = sourceAges.Order().ToArray();
+                refreshSteps = displayed.Zip(displayed.Skip(1), (a, b) =>
+                    unchecked(b.Present - a.Present) == 1 ? unchecked(b.Refresh - a.Refresh) : 0u)
+                    .Where(step => step > 0).Order().ToArray();
                 repeatedFrames = repeats;
                 generatedFrames = generated;
                 repeatDetails = reasons.ToArray();
             }
             if (times.Length < 100) throw new InvalidOperationException("Insufficient preview samples.");
             var intervals = times.Zip(times.Skip(1), (a, b) => (b - a) / 10000.0).Order().ToArray();
+            long? dropped = deviceClock && sources > 0 ? source.DeliveredBetween(firstSource, lastSource) - sources : null;
             return new { display.Bounds.Width, display.Bounds.Height, refreshHz = DisplayTiming.RefreshRate(host.Handle),
+                deviceClock, sources, dropped, host.SteadyFullscreenPacing,
+                sourceAgeP95Ms = ages.Length > 0 ? ages[(int)(ages.Length * .95)] : (double?)null,
+                consecutiveDisplaySamples = refreshSteps.Length,
+                displayRefreshP99 = refreshSteps.Length > 0 ? refreshSteps[(int)(refreshSteps.Length * .99)] : (uint?)null,
+                p50 = intervals[intervals.Length / 2], p95 = intervals[(int)(intervals.Length * .95)],
                 host.DlssStatus, serial = host.DiagnosticSerialPhases,
                 fps = intervals.Length * 1000 / intervals.Sum(), p99 = intervals[(int)(intervals.Length * .99)],
                 gapsOver25 = intervals.Count(g => g > 25), maxGapMs = intervals[^1],
@@ -596,8 +683,9 @@ internal static class PresentationStressDiagnostics
         bool settle = steadyOnly && Array.IndexOf(args, "--steady-pacing-settle") >= 0;
         bool deviceClock = steadyOnly && Array.IndexOf(args, "--steady-device-clock") >= 0;
         bool fastTurns = deviceClock && Array.IndexOf(args, "--steady-fast-turns") >= 0;
+        bool packed = steadyOnly && Array.IndexOf(args, "--steady-yuy2") >= 0;
         var source = new PacedVideoBackend(1920, 1080, deviceClock ? 0 : arrivalJitter, pan: aiMotion || steadyOnly,
-            arrivalSpike: arrivalSpike, settle: settle, deviceClock: deviceClock, fastTurns: fastTurns);
+            arrivalSpike: arrivalSpike, settle: settle, deviceClock: deviceClock, fastTurns: fastTurns, packed: packed);
         var main = new MainWindow(false, false, (_, _) => new CaptureStream(() => source, TimeSpan.FromSeconds(2)))
             { ShowActivated = false };
         main.Show();
@@ -689,7 +777,13 @@ internal static class PresentationStressDiagnostics
                     ["dxgiRefreshGapSamples"] = refreshGaps.Length
                 };
                 if (deviceClock)
+                {
                     report["droppedDeliveredFrames"] = source.DeliveredBetween(sample[0].Time, sample[^1].Time) - sample.Length;
+                    // This replay stamps the source in hardware ticks. Long input
+                    // intervals count clock jumps, even when every packet arrived.
+                    report["sourceClockGaps"] = report["missingSourceFrames"];
+                    report.Remove("missingSourceFrames");
+                }
                 if (settle)
                 {
                     var settledAges = sample.Where(frame => source.IsSettled(frame.Time))
@@ -712,10 +806,15 @@ internal static class PresentationStressDiagnostics
                 if (refreshGaps.Length >= sample.Length * .75)
                 {
                     int expected = (int)Math.Round(refreshHz * period / 10_000_000);
+                    // A VRR or composited count can advance only once per frame
+                    // even though the desktop mode advertises 180 or 240 Hz.
+                    double observedHz = refreshGaps.Average() * fps;
+                    report["dxgiObservedRefreshHz"] = observedHz;
                     report["dxgiRefreshGapP50"] = At(refreshGaps, .50);
                     report["dxgiRefreshGapP95"] = At(refreshGaps, .95);
                     report["dxgiRefreshGapP99"] = At(refreshGaps, .99);
-                    report["dxgiNearestCadencePercent"] = 100.0 * refreshGaps.Count(gap => gap == expected) / refreshGaps.Length;
+                    if (Math.Abs(observedHz - refreshHz) < refreshHz * .05)
+                        report["dxgiNearestCadencePercent"] = 100.0 * refreshGaps.Count(gap => gap == expected) / refreshGaps.Length;
                 }
                 return report;
             }
@@ -780,7 +879,8 @@ internal static class PresentationStressDiagnostics
                 }
                 return new()
                 {
-                    ["displays"] = displays, ["injectedAlternateDelayMs"] = deviceClock ? 0 : arrivalJitter / 10000.0,
+                    ["displays"] = displays, ["inputLayout"] = source.Layout.ToString(),
+                    ["injectedAlternateDelayMs"] = deviceClock ? 0 : arrivalJitter / 10000.0,
                     ["reproducesDeviceClockGaps"] = deviceClock, ["fastTurns"] = fastTurns,
                     ["injectedSpikeMs"] = arrivalSpike / 10000.0, ["alternatesJitterWithStableDelivery"] = settle,
                     ["recoverGaps"] = recoveringGaps, ["measuresPhysicalPixelResponse"] = false
@@ -855,7 +955,7 @@ internal static class PresentationStressDiagnostics
     }
 
     internal sealed class PacedVideoBackend(int width, int height, long arrivalJitter = 0, bool pan = false, long arrivalSpike = 0,
-        bool settle = false, bool deviceClock = false, bool fastTurns = false) : ICaptureBackend
+        bool settle = false, bool deviceClock = false, bool fastTurns = false, bool packed = false) : ICaptureBackend
     {
         const int SpikeInterval = 60, SettlingBlock = 120;
         const long Period = 166_667;
@@ -878,7 +978,7 @@ internal static class PresentationStressDiagnostics
         readonly List<double> intervals = new();
         byte[]? panPattern;
         public long Frames => Interlocked.Read(ref frames);
-        public PixelLayout Layout => PixelLayout.Nv12;
+        public PixelLayout Layout => packed ? PixelLayout.Yuy2 : PixelLayout.Nv12;
         public int AudioRate => 0;
         public int AudioChannels => 0;
         public void Open(CancellationToken cancellation)
@@ -889,11 +989,16 @@ internal static class PresentationStressDiagnostics
             waitHandles[0] = stopped.SafeWaitHandle.DangerousGetHandle(); waitHandles[1] = timer.DangerousGetHandle();
             if (pan)
             {
-                panPattern = new byte[width * height];
+                int stride = Layout.PixelStride();
+                panPattern = new byte[width * height * stride];
                 for (int y = 0; y < height; y++)
                     for (int x = 0; x < width; x++)
-                        panPattern[y * width + x] = fastTurns ? TurnTexture(x / 24, y / 24)
+                    {
+                        int offset = (y * width + x) * stride;
+                        if (packed) panPattern[offset + 1] = 128;
+                        panPattern[offset] = fastTurns ? TurnTexture(x / 24, y / 24)
                             : (byte)(16 + (17 * ((x / 13 + y / 9) % 13) + 5 * (x / 47 ^ y / 29)) % 220);
+                    }
             }
             origin = next = Clock.Now;
         }
@@ -918,20 +1023,23 @@ internal static class PresentationStressDiagnostics
             long now = Clock.Now; next = Math.Max(next + Period, now);
             if (previous != 0) intervals.Add((now - previous) / 10000.0); previous = now;
             index = Interlocked.Increment(ref frames);
-            var frame = new Packet(width * height * 3 / 2, false, width, height, PixelLayout.Nv12) { Time = arrivalJitter == 0 && !deviceClock ? now : timestamp, Duration = Period };
+            int bytes = packed ? width * height * 2 : width * height * 3 / 2;
+            var frame = new Packet(bytes, false, width, height, Layout) { Time = arrivalJitter == 0 && !deviceClock ? now : timestamp, Duration = Period };
             if (panPattern is { } pattern)
             {
                 long shiftPixels = fastTurns ? (index + (index - 1) / 24) * 72 : index * 19;
-                int shift = (int)(shiftPixels % width);
+                int stride = Layout.PixelStride(), pitch = width * stride;
+                int shift = (int)(shiftPixels % width) * stride;
                 for (int y = 0; y < height; y++)
                 {
-                    int row = y * width;
-                    pattern.AsSpan(row + shift, width - shift).CopyTo(frame.Bytes.AsSpan(row));
-                    pattern.AsSpan(row, shift).CopyTo(frame.Bytes.AsSpan(row + width - shift));
+                    int row = y * pitch;
+                    pattern.AsSpan(row + shift, pitch - shift).CopyTo(frame.Bytes.AsSpan(row));
+                    pattern.AsSpan(row, shift).CopyTo(frame.Bytes.AsSpan(row + pitch - shift));
                 }
             }
+            else if (packed) Array.Fill(frame.Bytes, (byte)128, 0, bytes);
             else Array.Fill(frame.Bytes, (byte)(index % 100 + 60), 0, width * height);
-            Array.Fill(frame.Bytes, (byte)128, width * height, width * height / 2);
+            if (!packed) Array.Fill(frame.Bytes, (byte)128, width * height, width * height / 2);
             return frame;
         }
         static byte TurnTexture(int column, int row)

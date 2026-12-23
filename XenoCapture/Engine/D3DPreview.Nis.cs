@@ -121,6 +121,8 @@ internal sealed unsafe partial class D3DPreview
     {
         ClearPixelInputs(); ClearComputeBindings();
         SetPreviewPixelShader(aiResampling: false);
+        bool packed = source.Layout == PixelLayout.Yuy2;
+        if (packed) BindPixelShader(yuy2Shader ??= Shader(ShaderBytecode("Preview.Yuy2"), 15));
         BindConversionConstants(source);
         nint* input = stackalloc nint[2];
         input[0] = source.Color.P;
@@ -134,18 +136,18 @@ internal sealed unsafe partial class D3DPreview
         UnbindRenderTarget();
         ClearPixelInputs();
         BindPreviewConstants(constants!);
+        if (packed) BindPixelShader(pixelShader!);
     }
 
     void BindConversionConstants(ImageSource source)
     {
-        // The plain conversion shader reads only the layout and NV12 color flags.
-        // Cache RGB and the four NV12 variants independently of size or filters.
-        bool nv12 = source.Layout == PixelLayout.Nv12;
-        int index = nv12 ? 1 + (source.FullRange ? 1 : 0) + (source.Bt601 ? 2 : 0) : 0;
+        // The packed and planar conversion shaders share the four YUV color flag combinations.
+        bool yuv = source.Layout != PixelLayout.Bgr32;
+        int index = yuv ? 1 + (source.FullRange ? 1 : 0) + (source.Bt601 ? 2 : 0) : 0;
         if (conversionConstants[index] is not { } buffer)
         {
-            var parameters = new ShaderParameters(0, 0, 0, nv12 ? 1 : 0,
-                nv12 && source.FullRange ? 1 : 0, nv12 && source.Bt601 ? 1 : 0);
+            var parameters = new ShaderParameters(0, 0, 0, yuv ? 1 : 0,
+                yuv && source.FullRange ? 1 : 0, yuv && source.Bt601 ? 1 : 0);
             var description = new BufferDesc { Size = (uint)sizeof(ShaderParameters), Usage = 1, Bind = 4 };
             var initialData = new SubresourceData { Data = (nint)(&parameters) };
             nint pointer;

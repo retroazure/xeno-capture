@@ -285,6 +285,17 @@
               <TextBlock Text="Fullscreen display" Style="{StaticResource Label}" Margin="0,0,0,6"/>
               <ComboBox x:Name="FullscreenDisplay" DropDownOpened="FullscreenDisplayOpened" SelectionChanged="FullscreenDisplayChanged"
                         AutomationProperties.Name="Fullscreen display"/>
+              <TextBlock Text="Playback" Margin="0,12,0,6" Style="{StaticResource Label}"/>
+              <ComboBox x:Name="PlaybackProfile" SelectedIndex="0" SelectionChanged="PlaybackProfileChanged"
+                        AutomationProperties.Name="Playback profile"
+                        ToolTip="Presets use standard motion and keep your picture settings. Choose Custom to restore your manual motion controls.">
+                <ComboBoxItem Content="Custom · Manual controls"/>
+                <ComboBoxItem Content="Instant · Lowest delay"/>
+                <ComboBoxItem Content="Balanced · Display sync"/>
+                <ComboBoxItem Content="Smooth · Steady fullscreen"/>
+              </ComboBox>
+              <TextBlock x:Name="ProfileHint" Visibility="Collapsed" Foreground="{DynamicResource Muted}"
+                         Margin="0,6,0,0" FontSize="11" TextWrapping="Wrap"/>
               <TextBlock Text="Frame generation" Margin="0,12,0,6" Style="{StaticResource Label}"/>
               <ComboBox x:Name="PreviewFrameGeneration" SelectedIndex="0" SelectionChanged="FrameGenerationChanged"
                         AutomationProperties.Name="Frame generation"
@@ -331,22 +342,24 @@
               </DockPanel>
               <Expander x:Name="MotionGroup" Header="Motion &amp; sync" Style="{StaticResource OptionsGroup}">
                 <StackPanel>
-                  <TextBlock Text="Remove duplicate frames" Style="{StaticResource Label}" Margin="0,10,0,6"/>
-                  <ComboBox x:Name="DuplicateFrames" SelectedIndex="1" SelectionChanged="DuplicateFramesChanged"
-                            AutomationProperties.Name="Remove duplicate frames"
-                            ToolTip="Preview only. Automatic keeps distinct frames. The 60 → 30 modes halve 60 Hz input even when every frame is different. Original frames only pauses generation.">
-                    <ComboBoxItem Content="Off"/>
-                    <ComboBoxItem Content="Automatic"/>
-                    <ComboBoxItem Content="60 → 30 FPS"/>
-                    <ComboBoxItem Content="60 → 30 FPS · Original frames only"/>
-                  </ComboBox>
-                  <CheckBox x:Name="SourcePacingToggle" Content="Sync preview to display" IsChecked="True" Margin="0,9,0,0"
-                            Checked="SourcePacingChanged" Unchecked="SourcePacingChanged"
-                            ToolTip="Synchronize preview presentation to the display refresh. With frame generation off, early frames may wait briefly to even out their spacing."/>
-                  <CheckBox x:Name="SteadyFullscreenPacingToggle" Content="Steady fullscreen cadence" Margin="0,9,0,0"
-                            Checked="SteadyFullscreenPacingChanged" Unchecked="SteadyFullscreenPacingChanged"
-                            IsEnabled="{Binding IsChecked, ElementName=SourcePacingToggle}"
-                            ToolTip="With generation off, persistent jitter can hold early frames for up to half a frame (8 ms maximum) on matching displays. Standard sync allows up to 2 ms."/>
+                  <StackPanel x:Name="ManualTiming">
+                    <TextBlock Text="Remove duplicate frames" Style="{StaticResource Label}" Margin="0,10,0,6"/>
+                    <ComboBox x:Name="DuplicateFrames" SelectedIndex="1" SelectionChanged="DuplicateFramesChanged"
+                              AutomationProperties.Name="Remove duplicate frames"
+                              ToolTip="Preview only. Automatic keeps distinct frames. The 60 → 30 modes halve 60 Hz input even when every frame is different. Original frames only pauses generation.">
+                      <ComboBoxItem Content="Off"/>
+                      <ComboBoxItem Content="Automatic"/>
+                      <ComboBoxItem Content="60 → 30 FPS"/>
+                      <ComboBoxItem Content="60 → 30 FPS · Original frames only"/>
+                    </ComboBox>
+                    <CheckBox x:Name="SourcePacingToggle" Content="Sync preview to display" IsChecked="True" Margin="0,9,0,0"
+                              Checked="SourcePacingChanged" Unchecked="SourcePacingChanged"
+                              ToolTip="Synchronize preview presentation to the display refresh. With frame generation off, early frames may wait briefly to even out their spacing."/>
+                    <CheckBox x:Name="SteadyFullscreenPacingToggle" Content="Steady fullscreen cadence" Margin="0,9,0,0"
+                              Checked="SteadyFullscreenPacingChanged" Unchecked="SteadyFullscreenPacingChanged"
+                              IsEnabled="{Binding IsChecked, ElementName=SourcePacingToggle}"
+                              ToolTip="On matching displays, smooth recurring 16/32 ms capture timing with or without generation. Early input may wait up to 13.5 ms before the usual generation delay."/>
+                  </StackPanel>
                   <CheckBox x:Name="DlssLite" Content="DLSS performance mode" Visibility="Collapsed"
                             Margin="0,9,0,0" Checked="GenerationCostChanged" Unchecked="GenerationCostChanged"
                             ToolTip="Requests NVIDIA's lighter candidate blending for generated frames. May reduce image quality."/>
@@ -416,8 +429,8 @@
                   <TextBlock Text="DLAA processing resolution" Style="{StaticResource Label}" Margin="0,10,0,6"/>
                   <ComboBox x:Name="DlaaTarget" SelectedIndex="0" SelectionChanged="DlssChanged"
                             AutomationProperties.Name="DLAA processing resolution"
-                            ToolTip="Xeno fits the capture to this size before applying DLAA. Higher resolutions use more GPU time and memory.">
-                    <ComboBoxItem Content="Native · Source resolution"/>
+                            ToolTip="Native runs DLAA at the capture resolution and skips extra edge smoothing. Sharpness still applies. Fixed targets resize the picture before DLAA.">
+                    <ComboBoxItem Content="Native DLAA · Capture resolution"/>
                     <ComboBoxItem Content="720p · HD"/>
                     <ComboBoxItem Content="1080p · Full HD"/>
                     <ComboBoxItem Content="1440p · QHD"/>
@@ -562,6 +575,9 @@
                   <CheckBox x:Name="FullscreenEdgeSmoothing" Content="Smooth jagged edges in fullscreen" IsChecked="True"
                             Checked="FullscreenEdgeSmoothingChanged" Unchecked="FullscreenEdgeSmoothingChanged" Margin="0,9,0,0"
                             ToolTip="Smooths stair-step edges from the console video at native size and when upscaling."/>
+                  <CheckBox x:Name="ProtectHudText" Content="Protect HUD text" IsChecked="True" Margin="0,9,0,0"
+                            Checked="FrameRepairChanged" Unchecked="FrameRepairChanged"
+                            ToolTip="Use captured pixels for thin, high-contrast text after scaling. Generated frames check both original images. Disable if fine scenery looks too sharp."/>
                   <CheckBox x:Name="RestoreHud" Content="Keep HUD free of preview effects" Margin="0,9,0,0"
                             Checked="FrameRepairChanged" Unchecked="FrameRepairChanged"
                             ToolTip="Restore the selected areas from the original video after sharpening or upscaling. Also works with frame generation off."/>

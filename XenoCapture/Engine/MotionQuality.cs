@@ -17,6 +17,7 @@ internal enum FrameRepair : uint
     Subtitles = 2048,
     AutoHud = 4096,
     HudRegions = 31 << 13,
+    Text = 1 << 18,
     FixedAreas = HudMask | Subtitles | HudRegions
 }
 

@@ -19,7 +19,8 @@ internal static class RecordingDiagnostics
 
         var highDefinition = new List<object>();
         foreach (bool scale in new[] { false, true })
-            highDefinition.Add(await MeasureHighDefinition(folder, scale));
+        foreach (var layout in new[] { PixelLayout.Nv12, PixelLayout.Yuy2 })
+            highDefinition.Add(await MeasureHighDefinition(folder, scale, layout));
         CheckResizePixels();
         return new { result = "PASS", captures, highDefinition, resizeColorAndAspect = "PASS" };
     }
@@ -150,18 +151,18 @@ internal static class RecordingDiagnostics
         return new { path, video };
     }
 
-    static async Task<object> MeasureHighDefinition(string folder, bool scale)
+    static async Task<object> MeasureHighDefinition(string folder, bool scale, PixelLayout layout)
     {
         int width = scale ? 2560 : 1920, height = scale ? 1440 : 1080;
         const int count = 180;
         string variant = scale ? "1440p" : "1080p";
         string path = Path.Combine(folder, $"recording-{variant}-{Guid.NewGuid():N}.mp4");
         var recorder = new Recorder(new(path, 1920, 1080, width, height, TestRate.Numerator, TestRate.Denominator,
-            120_000_000, 0, 0, PixelLayout.Nv12));
+            120_000_000, 0, 0, layout));
         try
         {
             await recorder.Start();
-            await Task.Run(() => Play(count, recorder));
+            await Task.Run(() => Play(count, recorder, layout));
         }
         finally { await recorder.Stop(); }
 
@@ -172,11 +173,11 @@ internal static class RecordingDiagnostics
             throw new InvalidOperationException("High-definition recording changed the resolution or source cadence.");
         if (recorder.DroppedFrames != 0 || output.Samples != count)
             throw new InvalidOperationException("High-definition recording lost source samples.");
-        return new { variant, submittedFrames = count, output, droppedFrames = recorder.DroppedFrames,
+        return new { variant, layout = layout.ToString(), submittedFrames = count, output, droppedFrames = recorder.DroppedFrames,
             writtenFrames = recorder.VideoSamplesWritten };
     }
 
-    static void Play(int count, Recorder recorder)
+    static void Play(int count, Recorder recorder, PixelLayout layout)
     {
         const int width = 1920, height = 1080, lumaLength = width * height;
         using var signal = new AutoResetEvent(false);
@@ -186,16 +187,25 @@ internal static class RecordingDiagnostics
         for (int i = 0; i < count; i++)
         {
             long time = Time(i);
-            using var packet = new Packet(lumaLength * 3 / 2, false, width, height, PixelLayout.Nv12)
+            bool packed = layout == PixelLayout.Yuy2;
+            using var packet = new Packet(packed ? lumaLength * 2 : lumaLength * 3 / 2, false, width, height, layout)
             {
                 Time = time, Duration = Time(i + 1) - time, VideoRate = TestRate
             };
-            Array.Fill(packet.Bytes, (byte)(32 + i % 45), 0, lumaLength);
-            Array.Fill(packet.Bytes, (byte)128, lumaLength, lumaLength / 2);
+            if (packed) Array.Fill(packet.Bytes, (byte)128, 0, packet.Length);
+            else
+            {
+                Array.Fill(packet.Bytes, (byte)(32 + i % 45), 0, lumaLength);
+                Array.Fill(packet.Bytes, (byte)128, lumaLength, lumaLength / 2);
+            }
             // A moving edge gives the renderer and encoder changing image detail.
             int left = (8 * i) % (width - 128);
             for (int y = 160; y < 920; y++)
-                packet.Bytes.AsSpan(y * width + left, 128).Fill(214);
+            {
+                if (packed)
+                    for (int x = left; x < left + 128; x++) packet.Bytes[2 * (y * width + x)] = 214;
+                else packet.Bytes.AsSpan(y * width + left, 128).Fill(214);
+            }
             clock.WaitUntil(time);
             recorder.Submit(packet);
         }

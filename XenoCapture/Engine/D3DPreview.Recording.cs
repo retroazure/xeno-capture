@@ -34,7 +34,7 @@ internal sealed class RecordingResize : IDisposable
             }
         }
         cpu ??= new(options);
-        using var converted = packet.Layout == PixelLayout.Nv12 ? PixelConversion.ToBgra(packet) : null;
+        using var converted = packet.Layout != PixelLayout.Bgr32 ? PixelConversion.ToBgra(packet) : null;
         return cpu.Resize(converted ?? packet);
     }
 

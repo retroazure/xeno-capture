@@ -9,6 +9,7 @@ internal sealed partial class Direct3DHost
     sealed partial class RenderLoop
     {
         HighRateCadence highRateCadence;
+        GenerationDeliveryBudget deliveryBudget;
         GeneratedDisplayTiming generatedTiming;
         int limitedMultiplier;
         int selectedMultiplier;
@@ -41,6 +42,18 @@ internal sealed partial class Direct3DHost
                 multiplier = limitedMultiplier != 0 ? limitedMultiplier : selectedMultiplier;
                 return true;
             }
+            if (Renderer.GenerationCoolingDown)
+            {
+                // Retain provider resources but skip comparison, readback and
+                // generation until the next trial. Resume with two fresh inputs.
+                if (Renderer.HasInterpolationFrame) Renderer.DiscardInterpolationPair();
+                deliveryBudget = default;
+                highRateCadence = default;
+                generatedTiming = default;
+                cadenceScheduledPeriod = 0;
+                SetFrameGenerationStatus("GPU busy · showing source frames");
+                return false;
+            }
             if (requested is FrameGenerationMode.Auto or FrameGenerationMode.VfgAuto)
                 multiplier = Math.Max(2, FrameGenerationPolicy.FitDisplay(candidatePeriod, refreshHz));
             selectedMultiplier = multiplier;
@@ -50,24 +63,28 @@ internal sealed partial class Direct3DHost
             if (settings != highRateSettings || !generating)
             {
                 highRateCadence = default;
+                deliveryBudget = default;
                 if (limitedMultiplier != 0 || refreshHz != highRateSettings.Refresh)
                     cadenceScheduledPeriod = 0;
                 limitedMultiplier = 0;
                 highRateSettings = settings;
             }
-            else if (highRateCadence.NeedsLowerMultiplier)
-            {
-                int current = limitedMultiplier != 0 ? limitedMultiplier : multiplier;
-                limitedMultiplier = current == 3 ? 2 : current > 4
-                    ? Math.Max(2, FrameGenerationPolicy.FitDisplay(candidatePeriod, refreshHz,
-                        FrameGenerationPolicy.UsesDlss(requested) ? 4 : current - 1))
-                    : FrameGenerationPolicy.HighRateFallbackMultiplier(candidatePeriod, refreshHz, host.isFullscreen && host.SmoothSourcePacing);
-                highRateCadence = default;
-                cadenceScheduledPeriod = 0;
-            }
+            else if (highRateCadence.NeedsLowerMultiplier) ReduceMultiplier(candidatePeriod);
             if (generating && limitedMultiplier != 0) multiplier = limitedMultiplier;
             if (!generating) SetFrameGenerationStatus(InterpolationStatus(capture));
             return generating;
+        }
+
+        void ReduceMultiplier(long period)
+        {
+            int current = limitedMultiplier != 0 ? limitedMultiplier : multiplier;
+            limitedMultiplier = current == 3 ? 2 : current > 4
+                ? Math.Max(2, FrameGenerationPolicy.FitDisplay(period, refreshHz,
+                    FrameGenerationPolicy.UsesDlss(previousMode) ? 4 : current - 1))
+                : FrameGenerationPolicy.HighRateFallbackMultiplier(period, refreshHz, host.isFullscreen && host.SmoothSourcePacing);
+            highRateCadence = default;
+            deliveryBudget = default;
+            cadenceScheduledPeriod = 0;
         }
 
         string InterpolationStatus(in CaptureSnapshot capture)
@@ -105,14 +122,23 @@ internal sealed partial class Direct3DHost
                     lastInterpolationInputAt = Clock.Now;
                     if (!Renderer.FrameWasDuplicate)
                     {
-                        interpolationStep = Renderer.HasInterpolationPair ? 1 : multiplier;
-                        AlignPair();
+                        if (Renderer.GenerationCoolingDown)
+                        {
+                            interpolationStep = multiplier;
+                            StartCadence(Clock.Now - contentFramePeriod / multiplier);
+                        }
+                        else
+                        {
+                            interpolationStep = Renderer.HasInterpolationPair ? 1 : multiplier;
+                            AlignPair();
+                        }
                     }
                 }
             }
             if (!pending && Clock.Now - lastInterpolationInputAt > Math.Max(contentFramePeriod * 3, 1_000_000))
             {
                 Renderer.ResetInterpolation();
+                deliveryBudget = default;
                 cadenceDue = 0;
                 interpolationStep = 0;
                 Volatile.Write(ref host.frameGenerationActive, false);
@@ -120,6 +146,16 @@ internal sealed partial class Direct3DHost
                 limitedMultiplier = 0;
                 SetFrameGenerationStatus("Waiting for video");
                 host.signal.WaitOne();
+                return;
+            }
+            // The flip chain already holds this source. With Steady enabled,
+            // don't spend the next refresh on a copy just before the next pair.
+            // Capture, settings and shutdown signal this wait immediately.
+            if (!pending && interpolationStep == 0 && !entryAnimating && host.isFullscreen &&
+                host.SmoothSourcePacing && host.SteadyFullscreenPacing && !Renderer.SourceEffectsPreparing &&
+                lastMotionFrame.Kind == PresentationKind.Source && lastMotionFrame.Time == Renderer.CachedFrame.Time)
+            {
+                host.signal.WaitOne(20);
                 return;
             }
             if (cadenceScheduledPeriod != contentFramePeriod) StartCadence(Clock.Now);
@@ -252,10 +288,21 @@ internal sealed partial class Direct3DHost
 
         bool PrepareInterpolation(Packet packet)
         {
+            contentFramePeriod = GetContentPeriod(packet.Duration);
+            // A busy flip chain can lose captures even with cheap analysis.
+            // Try the existing display-rate fallback before pausing generation.
+            if (!entryAnimating && Renderer.HasInterpolationFrame &&
+                deliveryBudget.Overloaded(consumedReplacement, packet.Duration, contentFramePeriod))
+            {
+                if (MonitorRate(multiplier, contentFramePeriod)) ReduceMultiplier(contentFramePeriod);
+                else Renderer.PauseGeneration();
+                interpolationStep = 0;
+                Requeue(packet);
+                return false;
+            }
             lastCaptureWidth = packet.Width;
             lastCaptureHeight = packet.Height;
             lastCapturePeriod = packet.Duration;
-            contentFramePeriod = GetContentPeriod(packet.Duration);
             Renderer.MotionQuality = host.MotionQuality;
             Renderer.MediumFlowHeight = host.MediumFlowHeight;
             Renderer.UseRife = previousMode is FrameGenerationMode.Rife2x or FrameGenerationMode.Rife3x;
@@ -264,7 +311,8 @@ internal sealed partial class Direct3DHost
             Renderer.LiteGeneration = host.LiteGeneration;
             Renderer.Repair = host.Repair;
             long span = packet.Time - Renderer.CachedFrame.Time;
-            bool checkPan = multiplier == 3 && previousMode is (FrameGenerationMode.Adaptive3x or FrameGenerationMode.Auto);
+            bool checkPan = previousMode is FrameGenerationMode.Auto or FrameGenerationMode.Adaptive2x
+                or FrameGenerationMode.Adaptive3x or FrameGenerationMode.Adaptive4x;
             if (!Renderer.PrepareInterpolation(packet, contentFramePeriod, duplicates != DuplicateMode.Off, checkPan,
                 forceHalfRate: duplicates == DuplicateMode.HalfRate))
             {
@@ -327,7 +375,11 @@ internal sealed partial class Direct3DHost
             long measuredLead = FrameGenerationPolicy.CadenceLead(contentFramePeriod, multiplier, Renderer.FrameAnalysisMs);
             cadenceLead = measuredLead >= cadenceLead ? measuredLead : cadenceLead + (measuredLead - cadenceLead) / 4;
             long interval = contentFramePeriod / multiplier;
-            long desired = consumedArrival + cadenceLead;
+            long arrival = consumedArrival;
+            if (consumedDeadline > 0 && host.SmoothSourcePacing && host.SteadyFullscreenPacing && !entryAnimating
+                && contentFramePeriod == lastCapturePeriod && FullscreenSourceCadence.RefreshInterval(contentFramePeriod, refreshHz) != 0)
+                arrival = consumedDeadline;
+            long desired = arrival + cadenceLead;
             // A normal 30-in-60 pair reserves one transport tick. A stretched
             // three-tick pair spends it on a second interpolation, on the same grid.
             if (smoothHalfRate && !extraSmoothPhase) desired += interval;

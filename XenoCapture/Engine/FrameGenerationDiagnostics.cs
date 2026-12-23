@@ -366,6 +366,15 @@ internal static class FrameGenerationDiagnostics
     static void CheckHighRateCadence()
     {
         const long period = 166_667, start = 1_000_000;
+        var budget = new GenerationDeliveryBudget();
+        for (int i = 0; i < 36; i++)
+        {
+            bool replaced = i < 3 || (i is >= 12 and < 24 && i % 3 == 0);
+            Require(budget.Overloaded(replaced, period, period) == (i == 23),
+                "The delivery budget missed sustained overload or penalized a short burst.");
+        }
+        for (int i = 0; i < 36; i++)
+            Require(!budget.Overloaded(true, period, 2 * period), "Half-rate transport triggered overload.");
         var stable = new HighRateCadence();
         var limited = new HighRateCadence();
         for (int i = 0; i < 270; i++)
@@ -414,6 +423,30 @@ internal static class FrameGenerationDiagnostics
             MotionQualityPolicy.ForPhase(MotionQuality.MediumLow, 4, 8) == MotionQuality.Medium, "Mixed motion quality missed the central phase.");
     }
 
+    static void CheckPackedMotion()
+    {
+        const int width = 640, height = 360;
+        using var a = new Packet(width * height * 2, false, width, height, PixelLayout.Yuy2)
+            { Time = 1_000_000, Duration = 166_667, FullRange = true };
+        using var b = new Packet(a.Length, false, width, height, PixelLayout.Yuy2)
+            { Time = a.Time + a.Duration, Duration = a.Duration, FullRange = true };
+        var noise = new Random(41);
+        for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+        {
+            int i = 2 * (y * width + x), j = 2 * (y * width + (x + 16) % width);
+            a.Bytes[i] = b.Bytes[j] = (byte)noise.Next(256);
+            a.Bytes[i + 1] = b.Bytes[j + 1] = 128;
+        }
+        Require(Math.Abs(CameraPan.Detect(a, b).X) == 16, "Packed luma sampling missed the pan.");
+        using var renderer = new D3DPreview(0, width, height) { DisableFrameBudgetForDiagnostics = true };
+        Require(renderer.PrepareInterpolation(a) && renderer.PrepareInterpolation(b), "YUY2 interpolation upload failed.");
+        renderer.RenderCachedFrame(0, PreviewUpscaler.Standard);
+        using var expected = PixelConversion.ToBgra(b);
+        Require(expected.Bytes.AsSpan(0, expected.Length).SequenceEqual(renderer.Readback()),
+            "The cached YUY2 source changed during generation.");
+    }
+
     internal static Dictionary<string, object> RunGpu(string folder)
     {
         Directory.CreateDirectory(folder); using var apartment = new Apartment();
@@ -422,6 +455,8 @@ internal static class FrameGenerationDiagnostics
         CheckDisplayTiming();
         checks["generatedDisplayTiming"] = "pass";
         checks["adaptiveHighRateCadence"] = "pass";
+        CheckPackedMotion();
+        checks["packedSourcePan"] = "pass";
         CheckPrediction(checks);
         using var first = Pattern(0); using var second = Pattern(16); using var expected = Pattern(8);
         first.Time = Clock.Now; second.Time = first.Time + 333333; expected.Time = first.Time + 166667;
@@ -1079,11 +1114,16 @@ internal static class FrameGenerationDiagnostics
         using var a = new Packet(w * h * 3 / 2, false, w, h, PixelLayout.Nv12);
         using var b = new Packet(a.Length, false, w, h, PixelLayout.Nv12);
         var random = new Random(815);
+        a.Bytes.AsSpan(w * h, w * h / 2).Fill(128);
+        b.Bytes.AsSpan(w * h, w * h / 2).Fill(128);
         random.NextBytes(a.Bytes.AsSpan(0, w * h));
         random.NextBytes(b.Bytes.AsSpan(0, w * h));
         Require(CameraPan.Detect(a, b) == default, "Scene cut detected as translation.");
         a.Bytes.AsSpan(w * 21, w * (h - 21)).CopyTo(b.Bytes);
         Require(CameraPan.Detect(a, b) == new CameraPan(0, -21), "Vertical pan mismatch.");
+        b.Bytes.AsSpan(w * h, w * h / 2).Fill(224);
+        Require(CameraPan.Detect(a, b) == default, "Luma-only match accepted a color cut.");
+        b.Bytes.AsSpan(w * h, w * h / 2).Fill(128);
         for (int i = 0; i < w * h; i++)
         {
             a.Bytes[i] = (byte)(i % 16 * 15);

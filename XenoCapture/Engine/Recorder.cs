@@ -86,7 +86,7 @@ internal sealed class Recorder
                 using var pcm = AudioType(false); Native.SetInput(writer, aus, pcm);
             }
             Native.Hr(writer.Call(5)); ready.TrySetResult();
-            using var scaler = options.Width != options.SourceWidth || options.Height != options.SourceHeight
+            using var scaler = options.Layout == PixelLayout.Yuy2 || options.Width != options.SourceWidth || options.Height != options.SourceHeight
                 ? new RecordingResize(options, UseCpuResizeForDiagnostics) : null;
             long lastVideo = -1, lastAudio = -1;
             while (true)

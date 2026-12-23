@@ -22,6 +22,17 @@ internal struct GeneratedDisplayTiming
         refreshCount = count;
     }
 
+    internal readonly long ReleaseSource(long due, long interval, double hz, long previous)
+    {
+        if (stableSamples < 4 || FullscreenSourceCadence.RefreshInterval(interval, hz) == 0) return due;
+        double refresh = 10_000_000.0 / hz;
+        if (due < lastSync || due - lastSync > 10 * refresh) return due;
+        // Keep early captures clear of the latch without adding a refresh of latency.
+        double phase = (due - lastSync) % refresh;
+        long advance = (long)Math.Clamp(phase - .38 * refresh, 0, 16_000);
+        return Math.Min(due, Math.Max(previous + interval * 3 / 4, due - advance));
+    }
+
     internal readonly long Release(long due, long interval, double hz, long previous)
     {
         if (stableSamples < 4 || hz <= 1) return due;

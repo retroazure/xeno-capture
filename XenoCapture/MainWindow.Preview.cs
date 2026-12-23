@@ -23,6 +23,7 @@ public partial class MainWindow
             MediumFlowHeight = SelectedMediumFlow,
             Repair = SelectedRepair,
             RestoreHud = RestoreHud.IsChecked == true,
+            ProtectHudText = ProtectHudText.IsChecked == true,
             LiteGeneration = DlssLite.IsChecked == true,
             SmoothSourcePacing = SelectedSourcePacing,
             SteadyFullscreenPacing = isFullscreen && SelectedSteadyFullscreenPacing,
@@ -94,6 +95,41 @@ public partial class MainWindow
     FrameGenerationMode ConfiguredFrameGeneration => diagnosticFrameGenerationOverride ??
         FrameGenerationPolicy.FromSelection(PreviewFrameGeneration?.SelectedIndex ?? 0);
 
+    enum PlaybackMode { Custom, Instant, Balanced, Smooth }
+    readonly record struct MotionSettings(FrameGenerationMode Generation, DuplicateMode Duplicates, bool Sync, bool Steady);
+    MotionSettings? manualMotion;
+    MotionSettings CurrentMotion => new(ConfiguredFrameGeneration, SelectedDuplicates, SelectedSourcePacing, SelectedSteadyFullscreenPacing);
+
+    void PlaybackProfileChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (ManualTiming == null || PlaybackProfile.SelectedIndex < 0) return;
+        var profile = (PlaybackMode)PlaybackProfile.SelectedIndex;
+        bool custom = profile == PlaybackMode.Custom;
+        // Snapshot once. Cycling between presets must never replace the user's choices.
+        var settings = manualMotion ?? CurrentMotion;
+        manualMotion = custom ? null : settings;
+        if (!custom)
+            settings = new(FrameGenerationMode.Off, profile == PlaybackMode.Instant ? DuplicateMode.Off : DuplicateMode.Automatic,
+                profile != PlaybackMode.Instant, profile == PlaybackMode.Smooth);
+
+        PreviewFrameGeneration.SelectedIndex = FrameGenerationPolicy.SelectionIndex(settings.Generation);
+        DuplicateFrames.SelectedIndex = (int)settings.Duplicates;
+        SourcePacingToggle.IsChecked = settings.Sync;
+        SteadyFullscreenPacingToggle.IsChecked = settings.Steady;
+        ManualTiming.IsEnabled = custom;
+        PreviewFrameGeneration.IsEnabled = custom && settings.Duplicates != DuplicateMode.OriginalsOnly;
+        ProfileHint.Visibility = custom ? Visibility.Collapsed : Visibility.Visible;
+        ProfileHint.Text = profile switch
+        {
+            PlaybackMode.Instant => "Sync off. Tearing is possible. Choose Custom to edit motion.",
+            PlaybackMode.Balanced => "Sync on. Early frames may wait up to 2 ms. Choose Custom to edit motion.",
+            PlaybackMode.Smooth => "Fullscreen can hold early frames up to 13.5 ms. Choose Custom to edit motion.",
+            _ => ""
+        };
+        UpdateOptionSummaries();
+        if (IsLoaded) SaveSettings();
+    }
+
     void FrameGenerationChanged(object sender, SelectionChangedEventArgs e) => ApplyFrameGeneration();
 
     void OpenVfxSetup(object sender, RoutedEventArgs e)
@@ -153,6 +189,7 @@ public partial class MainWindow
             if (host == null) return;
             host.Repair = SelectedRepair;
             host.RestoreHud = RestoreHud?.IsChecked == true;
+            host.ProtectHudText = ProtectHudText?.IsChecked == true;
         }
         Apply(embeddedPreview);
         Apply(fullscreenPreview);
@@ -220,7 +257,7 @@ public partial class MainWindow
     void DuplicateFramesChanged(object sender, SelectionChangedEventArgs e)
     {
         if (PreviewFrameGeneration == null) return;
-        PreviewFrameGeneration.IsEnabled = SelectedDuplicates != DuplicateMode.OriginalsOnly;
+        PreviewFrameGeneration.IsEnabled = manualMotion == null && SelectedDuplicates != DuplicateMode.OriginalsOnly;
         if (embeddedPreview != null) embeddedPreview.Duplicates = SelectedDuplicates;
         if (fullscreenPreview != null) fullscreenPreview.Duplicates = SelectedDuplicates;
         ApplyFrameGeneration();
@@ -293,7 +330,7 @@ public partial class MainWindow
     {
         if (RestoreHud == null) return;
         string sync = !SelectedSourcePacing ? "Unsynced"
-            : SelectedSteadyFullscreenPacing && SelectedFrameGeneration == FrameGenerationMode.Off ? "Steady" : "Synced";
+            : SelectedSteadyFullscreenPacing ? "Steady" : "Synced";
         string duplicates = SelectedDuplicates switch
         {
             DuplicateMode.Off => "All frames",
@@ -303,6 +340,7 @@ public partial class MainWindow
         };
         MotionGroup.Tag = $"{duplicates} · {sync}";
         PictureGroup.Tag = RestoreHud.IsChecked == true ? "HUD protected"
+            : ProtectHudText.IsChecked == true ? "Text protected"
             : !Sharpness.IsEnabled ? "Basic scaling" : $"Sharpness {Sharpness.Value:P0}";
         ModelGroup.Tag = DlssModel.SelectedIndex switch { 1 => "Model M", 2 => "Model L", _ => "Model K" };
         var ai = SelectedAiVideo;
@@ -353,7 +391,9 @@ public partial class MainWindow
         {
             string name = SelectedUpscaler == PreviewUpscaler.Dlaa ? "DLAA" : "DLSS";
             string? reason = activePreview?.DlssFallbackReason;
-            string hint = reason ?? "Experimental RTX processing. Xeno estimates movement and depth from the capture. Large targets can reduce FPS.";
+            string hint = reason ?? (SelectedUpscaler == PreviewUpscaler.Dlaa && DlaaTarget?.SelectedIndex == 0
+                ? "Native DLAA uses the capture resolution. Only the final picture is fitted to the display."
+                : "Experimental RTX processing. Xeno estimates movement and depth from the capture. Large targets can reduce FPS.");
             EnhancementStatus.Text = !Connected ? name + " · WAITING FOR INPUT"
                 : activePreview?.DlssActive == true ? activePreview.DlssStatus.ToUpperInvariant()
                 : reason != null ? name + " · FALLBACK" : name + " · PREPARING";

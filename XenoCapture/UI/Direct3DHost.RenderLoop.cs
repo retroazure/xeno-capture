@@ -31,6 +31,8 @@ internal sealed partial class Direct3DHost
         long lastCapturePeriod;
         long contentFramePeriod;
         long consumedArrival;
+        long consumedDeadline;
+        bool consumedReplacement;
         long lastPresentedAt;
 
         bool entryAnimating;
@@ -157,7 +159,15 @@ internal sealed partial class Direct3DHost
                     Volatile.Write(ref host.effectiveFrameGenerationMultiplier, activeMultiplier);
 
                 if (generating) RenderInterpolation(requested, capture.HasFrame);
-                else RenderSource(requested, capture, prediction, paceSource, steadySource);
+                else
+                {
+                    if (multiplier > 1 && Renderer.GenerationCoolingDown && host.SmoothSourcePacing)
+                    {
+                        paceSource = true;
+                        steadySource = host.isFullscreen && host.SteadyFullscreenPacing && !entryAnimating;
+                    }
+                    RenderSource(requested, capture, prediction, paceSource, steadySource);
+                }
             }
         }
 
@@ -209,12 +219,14 @@ internal sealed partial class Direct3DHost
         {
             timingFailure = null;
             previousMode = requested;
+            deliveryBudget = default;
             previousDuplicates = duplicates;
             ClearSourceHistory();
             cadenceDue = 0;
             interpolationStep = 0;
             cadenceScheduledPeriod = 0;
             generatedTiming = default;
+            consumedDeadline = 0;
             highRateCadence = default;
             limitedMultiplier = 0;
             extraSmoothPhase = false;
@@ -223,6 +235,7 @@ internal sealed partial class Direct3DHost
             predictionShown = false;
             sourcePacing = default;
             steadyCadence = default;
+            sourceTiming = default;
         }
 
         void UpdateFrameGenerationMode(FrameGenerationMode requested)
@@ -246,8 +259,10 @@ internal sealed partial class Direct3DHost
             if (refreshHz != currentRefresh)
             {
                 generatedTiming = default;
+                consumedDeadline = 0;
                 sourcePacing = default;
                 steadyCadence = default;
+                sourceTiming = default;
             }
             refreshHz = currentRefresh;
             refreshChecked = Clock.Now;
@@ -260,7 +275,7 @@ internal sealed partial class Direct3DHost
             // Auto sizes inference to the fullscreen viewport. Avoid
             // presenting at a transient size immediately before DXGI resize.
             if (host.isFullscreen && host.AiVideo is { Enabled: true, OutputHeight: 0 }
-                && !(requested == FrameGenerationMode.Off && capture.Layout == PixelLayout.Nv12 && host.FullscreenViewportReady()))
+                && !(requested == FrameGenerationMode.Off && capture.Layout != PixelLayout.Bgr32 && host.FullscreenViewportReady()))
             {
                 long readyAt = Math.Min(viewportWaitLimit, Volatile.Read(ref host.viewportChangedAt) + 120_000);
                 if (Clock.Now < readyAt)
@@ -333,6 +348,8 @@ internal sealed partial class Direct3DHost
                 if (host.stopping || !host.active) return null;
                 var packet = host.latest;
                 consumedArrival = host.latestArrival;
+                consumedDeadline = host.latestDeadline;
+                consumedReplacement = host.replacedPendingFrame;
                 host.latest = null;
                 return packet;
             }
@@ -356,6 +373,8 @@ internal sealed partial class Direct3DHost
                 {
                     host.latest = packet.Retain();
                     host.latestArrival = consumedArrival;
+                    host.latestDeadline = consumedDeadline;
+                    host.replacedPendingFrame = false;
                 }
                 host.signal.Set();
             }
@@ -364,7 +383,8 @@ internal sealed partial class Direct3DHost
         void PrepareDraw(bool updateAi = true)
         {
             Renderer.EffectStrength = host.EffectStrength;
-            Renderer.RestoreAreas = host.RestoreHud ? host.Repair & FrameRepair.FixedAreas : FrameRepair.None;
+            Renderer.RestoreAreas = (host.RestoreHud ? host.Repair & FrameRepair.FixedAreas : FrameRepair.None)
+                | (host.ProtectHudText ? FrameRepair.Text : FrameRepair.None);
             Renderer.DisablePhaseQueueForDiagnostics = host.DiagnosticSerialPhases;
             Renderer.Dlss = host.Dlss;
             if (updateAi) Renderer.AiVideo = host.AiVideo;
@@ -408,11 +428,13 @@ internal sealed partial class Direct3DHost
             host.FramePresented?.Invoke(frame);
             var displayObserver = host.DiagnosticDisplayFrame;
             bool trackGrid = host.FrameGenerationActive && !entryAnimating && host.SmoothSourcePacing && refreshHz > 1;
-            if ((trackGrid || displayObserver != null) && Renderer.TryGetDisplayFrame(out var timing))
+            bool trackSource = !trackGrid && consumedDeadline > 0 && !entryAnimating && host.SteadyFullscreenPacing;
+            if (!trackSource) sourceTiming = default;
+            if ((trackGrid || trackSource || displayObserver != null) && Renderer.TryGetDisplayFrame(out var timing))
             {
-                if (trackGrid)
-                    generatedTiming.Observe(timing.SyncRefreshCount,
-                        (long)(timing.SyncQpcTime * (10_000_000.0 / Stopwatch.Frequency)), refreshHz);
+                long sync = (long)(timing.SyncQpcTime * (10_000_000.0 / Stopwatch.Frequency));
+                if (trackGrid) generatedTiming.Observe(timing.SyncRefreshCount, sync, refreshHz);
+                if (trackSource) sourceTiming.Observe(timing.SyncRefreshCount, sync, refreshHz);
                 displayObserver?.Invoke(timing.PresentCount, timing.PresentRefreshCount);
             }
             return true;

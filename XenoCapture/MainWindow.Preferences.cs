@@ -55,6 +55,7 @@ public partial class MainWindow
 
     void ApplyPreferences(Preferences settings)
     {
+        PlaybackProfile.SelectedIndex = (int)PlaybackMode.Custom;
         ApplyTheme(settings.LightTheme);
         SoundsToggle.IsChecked = settings.InterfaceSounds;
         MotionToggle.IsChecked = settings.InterfaceMotion;
@@ -89,6 +90,7 @@ public partial class MainWindow
         HudLowerLeft.IsChecked = (regions & 8) != 0;
         HudLowerRight.IsChecked = (regions & 16) != 0;
         RestoreHud.IsChecked = settings.RestoreHud;
+        ProtectHudText.IsChecked = settings.ProtectHudText;
         HoldSubtitles.IsChecked = settings.HoldSubtitles;
         AutoHud.IsChecked = settings.AutoHud;
         SmartSr.IsChecked = settings.SmartSr;
@@ -108,12 +110,14 @@ public partial class MainWindow
         StreamingQuality.SelectedIndex = settings.AiQuality == 4 ? 1 : 0;
         AiModel.SelectedIndex = settings.AiModel is >= 0 and <= (int)VideoModel.Denoise ? settings.AiModel : 0;
         AiVideoToggle.IsChecked = settings.AiEnabled;
+        PlaybackProfile.SelectedIndex = settings.PlaybackProfile is >= 1 and <= 3 ? settings.PlaybackProfile : 0;
         UpdateFolderLabel();
     }
     Preferences CurrentPreferences()
     {
         var aiVideo = SelectedAiVideo;
         var dlss = SelectedDlss;
+        var motion = manualMotion ?? CurrentMotion;
         return new Preferences(
             Folder: folder,
             Video: (VideoDevices.SelectedItem as CaptureDevice)?.Id,
@@ -123,7 +127,7 @@ public partial class MainWindow
             Sharpness: Sharpness.Value,
             EffectStrength: EffectStrength.Value,
             Upscaling: (int)(previewBeforePhone?.Upscaler ?? SelectedUpscaler),
-            Interpolation: (int)ConfiguredFrameGeneration,
+            Interpolation: (int)motion.Generation,
             MotionQuality: (int)SelectedMotionQuality,
             MediumFlowHeight: SelectedMediumFlow,
             DlssModel: dlss.Model, DlssTarget: dlss.Target, DlssQuality: dlss.Quality,
@@ -133,9 +137,10 @@ public partial class MainWindow
             ReduceFlicker: ReduceFlicker.IsChecked == true,
             HudArea: HudArea.SelectedIndex, HoldSubtitles: HoldSubtitles.IsChecked == true,
             HudRegions: SelectedHudRegions, RestoreHud: RestoreHud.IsChecked == true,
+            ProtectHudText: ProtectHudText.IsChecked == true,
             SecondHeight: aiVideo.SecondHeight, SecondModel: SecondModel.SelectedIndex,
             DlssScalingMotion: (int)dlss.ScalingMotion, DlssGenerationMotion: (int)dlss.GenerationMotion,
-            DuplicateFrames: (int)SelectedDuplicates,
+            DuplicateFrames: (int)motion.Duplicates,
             AiEnabled: previewBeforePhone?.AiEnabled ?? aiVideo.Enabled,
             AiResolution: aiVideo.OutputHeight,
             AiQuality: aiVideo.Quality,
@@ -147,8 +152,9 @@ public partial class MainWindow
             InterfaceMotion: MotionToggle.IsChecked == true,
             FullscreenDisplayDevice: fullscreenDisplayDevice,
             FullscreenEdgeSmoothing: FullscreenEdgeSmoothing.IsChecked == true,
-            SmoothSourcePacing: SelectedSourcePacing,
-            SteadyFullscreenPacing: SelectedSteadyFullscreenPacing);
+            SmoothSourcePacing: motion.Sync,
+            SteadyFullscreenPacing: motion.Steady,
+            PlaybackProfile: PlaybackProfile.SelectedIndex);
     }
 
     // Apply controls immediately, then commit a burst of edits in one atomic write.
@@ -201,5 +207,6 @@ public partial class MainWindow
         bool RepairBorders = false, bool ReduceFlicker = false, int AiModel = 0, double EffectStrength = 1, int AiPrescale = 0,
         int SecondHeight = 0, int SecondModel = 1, int HudArea = 0, bool HoldSubtitles = false,
         int MediumFlowHeight = 540, bool AutoHud = false, bool SmartSr = false,
-        int HudRegions = 0, bool RestoreHud = false, int DuplicateFrames = -1);
+        int HudRegions = 0, bool RestoreHud = false, int DuplicateFrames = -1, int PlaybackProfile = 0,
+        bool ProtectHudText = true);
 }
