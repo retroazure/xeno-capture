@@ -28,15 +28,8 @@ public partial class MainWindow
         StateChanged += HideWindowDock;
         Closed += DetachWindowChrome;
         chromeSource = PresentationSource.FromVisual(this) as HwndSource;
-        RegisterChromeHook();
-    }
-
-    void RegisterChromeHook()
-    {
-        // Run before WindowChrome's hit test, including after restoring the title bar.
-        if (chromeSource is not { IsDisposed: false }) return;
-        chromeSource.RemoveHook(ChromeMessage);
-        chromeSource.AddHook(ChromeMessage);
+        // Run before WindowChrome's non-client hit test.
+        chromeSource?.AddHook(ChromeMessage);
     }
 
     void DetachWindowChrome(object? sender, EventArgs e)
@@ -120,6 +113,18 @@ public partial class MainWindow
         const int ncDown = 0xA1, ncUp = 0xA2, ncDoubleClick = 0xA3, mouseUp = 0x202;
         if (fullscreen != null && message is 0x007E or 0x02E0) // WM_DISPLAYCHANGE / WM_DPICHANGED
             RefreshFullscreen(this, EventArgs.Empty);
+        if (fullscreen != null && message == wmNcHitTest)
+        {
+            handled = true;
+            return 1; // HTCLIENT: the video owns the title and resize zones too.
+        }
+        // The normal title bar is still attached. Ignore its move, resize
+        // and maximize commands during fullscreen, including via Alt+Space.
+        if (fullscreen != null && message == 0x0112 && ((int)wParam & 0xFFF0) is 0xF000 or 0xF010 or 0xF030)
+        {
+            handled = true;
+            return 0;
+        }
         if (closing || fullscreen != null || WindowState == WindowState.Minimized) return 0;
         if (message is 0x001F or 0x0215) // WM_CANCELMODE or WM_CAPTURECHANGED
         {

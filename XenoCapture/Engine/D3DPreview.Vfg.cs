@@ -52,6 +52,7 @@ internal sealed unsafe partial class D3DPreview
     GpuSurface? vfgEstimate;
     internal bool UseVfg { get; set; }
     internal long VfgGenerated { get; private set; }
+    internal int VfgSessionCreations { get; private set; }
     internal string? VfgFailure { get; private set; }
 
     internal void RetryVideoEffects()
@@ -143,6 +144,7 @@ internal sealed unsafe partial class D3DPreview
                 if (!pending.IsCompleted && !DisableFrameBudgetForDiagnostics) return false;
                 loadingVfg = null;
                 vfgSession = pending.GetAwaiter().GetResult();
+                VfgSessionCreations++;
                 for (int i = 0; i < 2; i++)
                     vfgInputs[i] = new GpuSurface(this, frameWidth, frameHeight, true, 87);
                 vfgEstimate = new GpuSurface(this, frameWidth, frameHeight, true, 87);

@@ -251,6 +251,25 @@ internal static class FrameGenerationDiagnostics
                 report[test] = phases;
             }
         }
+        int sessions = renderer.VfgSessionCreations;
+        renderer.ResetForLayout(FrameGenerationMode.Vfg2x);
+        Require(!renderer.HasInterpolationFrame && !renderer.CanGenerateMidpoint,
+            "VFG retained motion history across a layout change.");
+        using var a = Pattern(48, 1920, 1080);
+        using var b = Pattern(72, 1920, 1080);
+        a.Time = last.Time + 333333;
+        b.Time = a.Time + 333333;
+        Require(renderer.PrepareInterpolation(a) && !renderer.HasInterpolationPair &&
+            renderer.PrepareInterpolation(b) && renderer.CanGenerateMidpoint, "Missing fresh VFG pair after resizing.");
+        long count = renderer.VfgGenerated;
+        renderer.RenderIntermediate(1, 2, 0, PreviewUpscaler.Standard);
+        Require(renderer.VfgSessionCreations == sessions && renderer.VfgGenerated == count + 1,
+            "The same VFG model was reloaded or bypassed after a layout change.");
+        using var center = Pattern(60, 1920, 1080);
+        var image = renderer.Readback();
+        Require(Error(image, center.Bytes, 1920, 1080) < Error(image, a.Bytes, 1920, 1080) * .85,
+            "VFG used stale input after a layout change.");
+        report["layoutReuse"] = "PASS";
         report["result"] = "PASS";
         File.WriteAllText(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(report));
     }

@@ -19,6 +19,7 @@ internal sealed partial class Direct3DHost
         long lastInterpolationInputAt;
         long cadenceScheduledPeriod;
         long cadenceLead = 15_000;
+        long firstVfgDraw;
         long lastGeneratedPair;
         int cadencePhase;
         int interpolationStep;
@@ -148,11 +149,12 @@ internal sealed partial class Direct3DHost
                 host.signal.WaitOne();
                 return;
             }
-            // The flip chain already holds this source. With Steady enabled,
-            // don't spend the next refresh on a copy just before the next pair.
+            // The flip chain already holds this source. Leave the slot free for
+            // the next pair, including on irregular USB delivery with VFG.
             // Capture, settings and shutdown signal this wait immediately.
             if (!pending && interpolationStep == 0 && !entryAnimating && host.isFullscreen &&
-                host.SmoothSourcePacing && host.SteadyFullscreenPacing && !Renderer.SourceEffectsPreparing &&
+                host.SmoothSourcePacing && (host.SteadyFullscreenPacing || (Renderer.UseVfg && Renderer.VfgGenerated > 0)) &&
+                !Renderer.SourceEffectsPreparing &&
                 lastMotionFrame.Kind == PresentationKind.Source && lastMotionFrame.Time == Renderer.CachedFrame.Time)
             {
                 host.signal.WaitOne(20);
@@ -162,8 +164,12 @@ internal sealed partial class Direct3DHost
             // Submit the GPU work just ahead of the presentation
             // deadline, so its variable cost does not shift the phase.
             long interval = contentFramePeriod / multiplier;
-            long lead = interpolationStep == 0 ? 0 : Math.Clamp((long)(Renderer.LastUploadDrawMs * 10_000) + 2_500,
-                2_500, Math.Min(15_000, interval / 4));
+            // The previous phase before VFG starts is a cheap source draw.
+            // Use the last first-phase cost instead. Preparation can start
+            // sooner, but the presentation deadline never moves.
+            long draw = interpolationStep == 1 && Renderer.UseVfg && firstVfgDraw > 0
+                ? firstVfgDraw : (long)(Renderer.LastUploadDrawMs * 10_000);
+            long lead = interpolationStep == 0 ? 0 : Math.Clamp(draw + 2_500, 2_500, Math.Min(15_000, interval / 4));
             long release = host.SmoothSourcePacing && !entryAnimating
                 ? generatedTiming.Release(cadenceDue, interval, refreshHz, lastPresentedAt) : cadenceDue;
             long renderDue = release - lead;
@@ -220,6 +226,12 @@ internal sealed partial class Direct3DHost
             if (intermediate)
             {
                 shown = Renderer.RenderIntermediate(interpolationStep, PairSteps, host.Sharpness, host.Upscaler);
+                if (interpolationStep == 1 && Renderer.UseVfg && Renderer.VfgGenerated > 0 &&
+                    shown.Kind == PresentationKind.Interpolated)
+                {
+                    long cost = Math.Min(15_000, (long)(Renderer.LastUploadDrawMs * 10_000));
+                    firstVfgDraw = cost >= firstVfgDraw ? cost : firstVfgDraw + (cost - firstVfgDraw) / 4;
+                }
                 if (extraSmoothPhase) shown = shown with { Duration = interval };
             }
             else

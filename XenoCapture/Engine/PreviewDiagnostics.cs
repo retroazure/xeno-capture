@@ -70,6 +70,12 @@ internal static class PreviewDiagnostics
         int topBar = (landing.Y * 1920 + landing.X + landing.Width / 2) * 4;
         if (docked[leftOutside] != 0 || docked[leftInside] != fitted[fullCenter] || docked[topBar] != 0 || docked[fullCenter] != 0)
             throw new InvalidOperationException("The landing viewport did not translate, clip and letterbox the fullscreen image.");
+        Array.Fill(fullHd.Bytes, (byte)192, 0, fullHd.Width * fullHd.Height);
+        gpu.Draw(fullHd, 0.25, dock: landing);
+        byte[] live = gpu.Readback();
+        if (live[leftInside] <= docked[leftInside] + 30 || live[leftOutside] != 0 || live[topBar] != 0 || live[fullCenter] != 0)
+            throw new InvalidOperationException("A fresh frame failed to update inside the exit viewport.");
+        Array.Fill(fullHd.Bytes, (byte)128, 0, fullHd.Width * fullHd.Height);
         long start = Stopwatch.GetTimestamp();
         for (int i = 0; i < 120; i++) gpu.Draw(fullHd, 0.25);
         gpu.Readback(); double elapsed = Stopwatch.GetElapsedTime(start).TotalMilliseconds;

@@ -13,7 +13,6 @@ internal static class FullscreenMotion
 {
     internal const long Duration = 3_400_000; // 340 ms in capture-clock ticks.
 
-
     internal static float Scale(long elapsed)
     {
         double progress = Math.Clamp(elapsed / (double)Duration, 0, 1);
@@ -36,8 +35,22 @@ internal sealed class FullscreenDockMotion(Rectangle window, Rectangle start, Re
 {
     readonly bool fixedWindow = window.Contains(target);
     internal Size CanvasSize { get; } = new(Math.Max(window.Width, target.Width), Math.Max(window.Height, target.Height));
-    long startedAt, presentedAt;
+    long startedAt, presentedAt, pausedTicks;
     internal long PresentedAt => Volatile.Read(ref presentedAt);
+    internal TaskCompletionSource Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    // The compositor can miss a few refreshes when leaving fullscreen.
+    // Ease through that interruption instead of jumping ahead by its full
+    // duration. Limit the extra time well inside the exit timeout.
+    internal long NextPose(long now, long interval)
+    {
+        long previous = PresentedAt;
+        if (previous == 0) return now;
+        long maxStep = Math.Max(90_000, interval * 3 / 2);
+        long late = now - pausedTicks - previous - maxStep;
+        if (late > 0) pausedTicks = Math.Min(600_000, pausedTicks + late);
+        return now - pausedTicks;
+    }
 
     internal void Presented(long sampleTime)
     {
@@ -51,17 +64,25 @@ internal sealed class FullscreenDockMotion(Rectangle window, Rectangle start, Re
     {
         long started = Volatile.Read(ref startedAt);
         double progress = started == 0 ? 0 : Math.Clamp((now - started) / (double)FullscreenMotion.Duration, 0, 1);
-        double eased = FullscreenMotion.Smooth(progress);
+        // A quick glide that brakes before the preview. Compress by 1.6%
+        // around its center, then settle without overshooting its edges.
+        const double arrival = .82;
+        double t = Math.Min(1, progress / arrival);
+        double eased = t * t * t * (20 + t * (-45 + t * (36 - 10 * t)));
+        double settle = FullscreenMotion.Smooth(Math.Max(0, progress - arrival) / (1 - arrival));
+        double inset = .008 * eased * (1 - settle);
         int Blend(int a, int b) => (int)Math.Round(a + (b - a) * eased);
-        var visible = new Rectangle(Blend(start.X, target.X), Blend(start.Y, target.Y),
-            Blend(start.Width, target.Width), Blend(start.Height, target.Height));
+        int dx = (int)Math.Round(target.Width * inset), dy = (int)Math.Round(target.Height * inset);
+        var visible = Rectangle.FromLTRB(Blend(start.Left, target.Left) + dx, Blend(start.Top, target.Top) + dy,
+            Blend(start.Right, target.Right) - dx, Blend(start.Bottom, target.Bottom) - dy);
         // On the same display we can dock by clipping a stationary swap chain.
         // A destination outside it needs the fixed-size canvas to travel.
         var outer = fixedWindow ? window : new Rectangle(
             visible.X - (CanvasSize.Width - visible.Width) / 2,
             visible.Y - (CanvasSize.Height - visible.Height) / 2, CanvasSize.Width, CanvasSize.Height);
         var clip = new Rectangle(visible.X - outer.X, visible.Y - outer.Y, visible.Width, visible.Height);
-        int diameter = (int)Math.Round(startDiameter * (1 - eased) + 64 * Math.Sin(Math.PI * progress));
+        double round = Math.Sin(Math.PI * progress);
+        int diameter = (int)Math.Round(startDiameter * (1 - eased) + 64 * round * round);
         return (outer, clip, diameter, progress >= 1);
     }
 }
@@ -77,7 +98,6 @@ internal sealed class FullscreenWindowPop
     readonly long openedAt = Clock.Now;
     (int Left, int Top, int Right, int Bottom, int Diameter) previous;
     bool rendering;
-    TaskCompletionSource? exit;
     FullscreenDockMotion? docking;
     long appliedSample;
     Rectangle dockWindow;
@@ -120,12 +140,11 @@ internal sealed class FullscreenWindowPop
         var first = motion.Sample(0);
         if (first.Window != window && !ApplyDockSample(first.Window, first.Clip, first.Diameter)) return false;
 
-        exit = new(TaskCreationOptions.RunContinuationsAsynchronously);
         docking = motion;
         if (!host.StartFullscreenExit(motion)) return false;
         StartRendering();
         // Bound teardown if the desktop or renderer stops delivering frames.
-        await Task.WhenAny(exit.Task, Task.Delay(TimeSpan.FromMilliseconds(FullscreenMotion.Duration / 10_000.0 + 180)));
+        await Task.WhenAny(motion.Finished.Task, Task.Delay(TimeSpan.FromMilliseconds(FullscreenMotion.Duration / 10_000.0 + 180)));
         return motion.Landed;
     }
 
@@ -214,7 +233,9 @@ internal sealed class FullscreenWindowPop
             ? CreateRoundRectRgn(clip.Left, clip.Top, clip.Right, clip.Bottom, diameter, diameter)
             : CreateRectRgn(clip.Left, clip.Top, clip.Right, clip.Bottom);
         if (region == 0) return false;
-        if (SetWindowRgn(hwnd, region, true) == 0)
+        // The accepted DXGI frame already paints the visible pixels. Asking
+        // USER32 to repaint the frame as well causes a flash on each crop.
+        if (SetWindowRgn(hwnd, region, docking == null) == 0)
         {
             DeleteObject(region);
             return false;
@@ -226,15 +247,15 @@ internal sealed class FullscreenWindowPop
         return true;
     }
 
-    internal void Stop(bool clear)
+    internal void Stop(bool clear, bool redraw = true)
     {
         if (rendering) { CompositionTarget.Rendering -= Render; rendering = false; }
-        if (clear && RegionActive && SetWindowRgn(hwnd, 0, true) != 0)
+        if (clear && RegionActive && SetWindowRgn(hwnd, 0, redraw) != 0)
         {
             RegionActive = false;
             previous = default;
         }
-        exit?.TrySetResult();
+        docking?.Finished.TrySetResult();
     }
 
     [StructLayout(LayoutKind.Sequential)]

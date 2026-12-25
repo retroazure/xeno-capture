@@ -385,11 +385,13 @@ internal static class PresentationStressDiagnostics
                 throw new InvalidOperationException("Late callback delayed the frame or broke the capture clock.");
         }
         for (uint i = 1; i <= 5; i++) grid.Observe(i, i * 41_667, 240);
-        if (grid.ReleaseSource(248_000, 166_666, 240, 80_000) >= 248_000 ||
-            grid.ReleaseSource(980_000, 166_666, 240, 80_000) != 980_000)
+        if (grid.ReleaseSource(248_000, 166_666, 240, 80_000, 30_000) >= 248_000 ||
+            grid.ReleaseSource(248_000, 166_666, 240, 80_000, QuantizedSourceClock.MaximumHold) != 248_000 ||
+            grid.ReleaseSource(248_000, 166_666, 240, 80_000, QuantizedSourceClock.MaximumHold - 500) != 247_750 ||
+            grid.ReleaseSource(980_000, 166_666, 240, 80_000, 30_000) != 980_000)
             throw new InvalidOperationException("Source display feedback freshness check failed.");
         grid.Observe(6, 290_000, 240);
-        if (grid.ReleaseSource(330_000, 166_666, 240, 80_000) != 330_000)
+        if (grid.ReleaseSource(330_000, 166_666, 240, 80_000, 30_000) != 330_000)
             throw new InvalidOperationException("Unstable refresh feedback influenced release.");
         return "pass";
     }
@@ -504,7 +506,9 @@ internal static class PresentationStressDiagnostics
         try
         {
             main.DiagnosticPrepareInput();
-            bool vfg = args.Contains("--vfg-2x");
+            var vfg = args.Contains("--vfg-4x") ? FrameGenerationMode.Vfg4x :
+                args.Contains("--vfg-3x") ? FrameGenerationMode.Vfg3x :
+                args.Contains("--vfg-2x") ? FrameGenerationMode.Vfg2x : FrameGenerationMode.Off;
             if (args.Contains("--adaptive-2x"))
                 main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Adaptive2x);
             if (args.Contains("--rife-2x"))
@@ -513,7 +517,7 @@ internal static class PresentationStressDiagnostics
                 main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Adaptive4x);
             if (args.Contains("--adaptive-3x"))
                 main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Adaptive3x);
-            if (vfg) main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Vfg2x);
+            if (vfg != FrameGenerationMode.Off) main.DiagnosticSelectFrameGeneration(vfg);
             if (args.Contains("--dlssg-2x"))
                 main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Dlss2x);
             await main.DiagnosticConnect();
@@ -588,7 +592,22 @@ internal static class PresentationStressDiagnostics
                 }
                 preparingFrames = (int)(main.DiagnosticPresented - before);
             }
-            if (vfg) await WaitFor(() => host.FrameGenerationStatus.Contains("NVIDIA VFG"));
+            if (vfg != FrameGenerationMode.Off)
+            {
+                await WaitFor(() => host.VfgSessionCreations > 0 && host.FrameGenerationStatus.Contains("NVIDIA VFG"));
+                if (args.Contains("--vfg-switch"))
+                {
+                    int sessions = host.VfgSessionCreations;
+                    await main.DiagnosticWindowed();
+                    long before = host.GeneratedPresentations;
+                    await WaitFor(() => host.GeneratedPresentations >= before + 5);
+                    await main.DiagnosticFullscreenOnDisplay(display.Bounds);
+                    before = host.GeneratedPresentations;
+                    await WaitFor(() => host.GeneratedPresentations >= before + 5 && host.FrameGenerationStatus.Contains("NVIDIA VFG"));
+                    if (host.VfgSessionCreations != sessions)
+                        throw new InvalidOperationException("VFG reloaded after a viewport-only transition.");
+                }
+            }
             if (args.Contains("--dlssg-2x")) await WaitFor(() => host.FrameGenerationStatus.Contains("NVIDIA DLSS-G"));
             await Task.Delay(1500);
             var stamps = new List<long>(2000);
@@ -663,7 +682,7 @@ internal static class PresentationStressDiagnostics
                 host.DlssStatus, serial = host.DiagnosticSerialPhases,
                 fps = intervals.Length * 1000 / intervals.Sum(), p99 = intervals[(int)(intervals.Length * .99)],
                 gapsOver25 = intervals.Count(g => g > 25), maxGapMs = intervals[^1],
-                accepted = times.Length, repeatedFrames, generatedFrames, host.FrameGenerationStatus, host.FrameWaitTimeouts,
+                accepted = times.Length, repeatedFrames, generatedFrames, host.VfgSessionCreations, host.FrameGenerationStatus, host.FrameWaitTimeouts,
                 preparingFrames, host.DlssActive, host.AiVideoStatus, host.GenerationStatusFormats, reasons = repeatDetails, fastTurns,
                 panPairs = Interlocked.Read(ref host.VerifiedPanPairs) - startPans };
         }

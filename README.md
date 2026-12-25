@@ -16,7 +16,7 @@ See the [Quick Start](QUICK%20START.txt) for setup and the [license section](#li
 
 Use the appearance button in the top bar to switch between light and dark mode. Xeno Capture saves the selection with its other preferences. On first launch it imports settings from the previous app name when a Xeno settings file is absent.
 
-Use **Feedback** in the top bar to control interface sounds and animations. Both are on by default. Motion follows the Windows animation setting. Entering fullscreen expands the rounded window with a soft rebound. Move the pointer to the top center to reveal window controls. Fullscreen offers minimize, exit and close. The top-right corner also reveals the fullscreen controls. The button, Esc and F11 guide the image into the embedded preview, including when fullscreen uses another monitor. Interface sounds are paused during recording. A saved default recording folder with the previous app name moves to Xeno Capture under the same parent.
+Use **Feedback** in the top bar to control interface sounds and animations. Both are on by default. Motion follows the Windows animation setting. Entering fullscreen expands the rounded window with a soft rebound. Hover at the top center or top right to minimize, exit fullscreen or close the app. **Exit fullscreen**, **Esc** and **F11** bring live video back to the preview with a gentle rebound, even across monitors. Xeno keeps the same window frame throughout the transition and restores the controls at full brightness. Interface sounds are paused during recording. A saved default recording folder with the previous app name moves to Xeno Capture under the same parent.
 
 ## Output settings
 
@@ -112,7 +112,9 @@ Use the forced modes for a known 30 FPS game when capture noise prevents reliabl
 - **DLSS 2×, 3×, 4× and 6×** use NVIDIA Frame Generation on supported hardware. Performance mode requests lighter blending. The driver and GPU determine available multipliers.
 - **RIFE 2×** uses 4.26 and **3×** uses 4.22 Lite through DirectML. With hardware optical flow, Xeno can run the neural pass at 640×360 for 1080p input and reconstruct at source resolution. This saves GPU time but fine motion may lose detail.
 
-With generation enabled, Steady uses the same recurring capture pattern to schedule intermediate frames at full source rate. Interpolation still adds delay. If too many captures are replaced before they can be used, Xeno tries a lower supported multiplier where available. If playback still falls behind or motion analysis repeatedly exceeds its time budget, Xeno shows source frames for two seconds and then retries with a fresh pair.
+With generation enabled, Steady uses the same recurring capture pattern to schedule intermediate frames at full source rate. Interpolation still adds delay. In synced fullscreen, NVIDIA VFG leaves the last displayed source in place while waiting for the next pair. A gap in the input can still be visible. Switching between fullscreen and preview keeps a compatible VFG model loaded and starts with fresh frames.
+
+If too many captures are replaced before they can be used, Xeno tries a lower supported multiplier where available. If playback still falls behind or motion analysis repeatedly exceeds its time budget, Xeno shows source frames for two seconds and then retries with a fresh pair. Check the live status to see the actual multiplier.
 
 **Picture & HUD → Protect HUD text** is on by default for all preview modes. At capture size or larger, the final pass restores narrow, high-contrast strokes from the original capture. Generated images check both original frames for changes. This is a pixel filter and can also affect fine scenery. Disable it if textures look too sharp. When shrinking the preview, Xeno keeps the normal reduction filter.
 

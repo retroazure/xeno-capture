@@ -123,14 +123,22 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         CreateTarget();
     }
 
-    internal void ResetForLayout()
+    internal void ResetForLayout(FrameGenerationMode mode)
     {
         // A resize can reuse a same-size NGX feature but must start new motion history.
         PresentationScale = 1;
         dlssLastFrame = dlssLastRevision = 0;
         ClearAiInputCache();
         ResetAiStatus();
-        ResetInterpolation();
+        // VFG registers input-sized textures. Moving the viewport does not
+        // change them. EnsureInterpolation still rebuilds on an input resize.
+        if (FrameGenerationPolicy.UsesVfg(mode) && UseVfg && (vfgSession != 0 || loadingVfg != null)
+            && VfgFailure == null && FrameGenerationFailure == null)
+        {
+            fullscreenMotionOutput = null;
+            DiscardInterpolationPair();
+        }
+        else ResetInterpolation();
     }
     void ReleaseRenderTarget()
     {
@@ -290,7 +298,7 @@ internal sealed unsafe partial class D3DPreview : IDisposable
             RtxInput: unpacked.Texture);
     }
     public void Draw(Packet frame, double sharpness, PreviewUpscaler upscaler = PreviewUpscaler.Standard,
-        Packet? compared = null)
+        Packet? compared = null, Rectangle? dock = null)
     {
         long start = Stopwatch.GetTimestamp();
         bool enhanced = AiVideo.Enabled || upscaler is PreviewUpscaler.Dlss or PreviewUpscaler.Dlaa || ((upscaler is PreviewUpscaler.Enhanced or PreviewUpscaler.RtxVideo) &&
@@ -299,7 +307,7 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         var source = enhanced && !DiagnosticDisableProcessedCache
             ? UploadProcessedFrame(frame, compared, !AiVideo.Enabled && upscaler is PreviewUpscaler.Dlss or PreviewUpscaler.Dlaa)
             : UploadFrame(frame);
-        RenderSource(source, sharpness, upscaler);
+        RenderSource(source, sharpness, upscaler, dock: dock);
         LastUploadDrawMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
     }
     readonly record struct PreparedOutput(Com Color, Com? Chroma, ShaderParameters Parameters, int SourceWidth,
@@ -319,7 +327,7 @@ internal sealed unsafe partial class D3DPreview : IDisposable
     internal float EffectStrength { get; set; } = 1;
 
     void RenderSource(ImageSource source, double sharpness, PreviewUpscaler upscaler,
-        Com? hudBefore = null, Com? hudAfter = null)
+        Com? hudBefore = null, Com? hudAfter = null, Rectangle? dock = null)
     {
         fullscreenMotionOutput = null;
         var viewport = FittedViewport(source.Width, source.Height);
@@ -444,7 +452,10 @@ internal sealed unsafe partial class D3DPreview : IDisposable
             rtxRendered || DiagnosticAiResampling, usePreviewFilters,
             areas == FrameRepair.None ? null : hudBefore ?? source.Color,
             areas == FrameRepair.None ? null : hudAfter ?? source.Chroma);
-        DrawPrepared(output, viewport);
+        // Keep the processing size stable. Only the final draw follows the
+        // animated rectangle, so Auto upscalers never chase its dimensions.
+        if (dock.HasValue) viewport = FittedViewport(source.Width, source.Height, dock);
+        DrawPrepared(output, viewport, docking: dock.HasValue);
         // The renderer owns these views until its next source draw or detach.
         if (RetainFullscreenOutput) fullscreenMotionOutput = output;
     }

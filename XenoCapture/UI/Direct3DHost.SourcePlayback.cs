@@ -23,7 +23,8 @@ internal sealed partial class Direct3DHost
             long due = steadyCadence.Deadline(frame.Time, frame.Duration, consumedArrival, refreshHz, steady);
             if (!steady || consumedDeadline == 0 ||
                 (previousMode != FrameGenerationMode.Off && !Renderer.GenerationCoolingDown)) return due;
-            return sourceTiming.ReleaseSource(consumedDeadline, frame.Duration, refreshHz, lastPresentedAt);
+            return sourceTiming.ReleaseSource(consumedDeadline, frame.Duration, refreshHz, lastPresentedAt,
+                consumedDeadline - consumedArrival);
         }
 
         readonly record struct SourceSettings(long Viewport, long Duration, PreviewUpscaler Upscaler,

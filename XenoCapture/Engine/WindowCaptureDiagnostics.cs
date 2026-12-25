@@ -151,22 +151,60 @@ internal static class WindowCaptureDiagnostics
                 {
                     await main.DiagnosticFullscreenOnDisplay(display.Bounds);
                     await Observe("fullscreen", (display.Bounds.Width, display.Bounds.Height));
-                    await main.DiagnosticWindowed();
+                    await ObserveExit();
                     await Observe("restored", original);
-                }
 
-                main.WindowState = WindowState.Maximized;
-                var maximized = await Observe("maximized");
-                await main.DiagnosticFullscreen();
-                await Observe("fullscreen from maximized");
-                await main.DiagnosticWindowed();
-                await Observe("restored maximized", maximized);
-                if (main.WindowState != WindowState.Maximized)
-                    throw new InvalidOperationException("Fullscreen lost the maximized window state.");
-                main.WindowState = WindowState.Normal;
-                await Observe("normal", original);
+                    var placement = WindowPlacement.Capture(handle);
+                    var area = display.WorkingArea;
+                    WindowPlacement.Position(handle, new System.Drawing.Rectangle(area.X + 20, area.Y + 20,
+                        Math.Min(1240, area.Width - 40), Math.Min(850, area.Height - 40)));
+                    main.WindowState = WindowState.Maximized;
+                    var maximized = await Observe("maximized");
+                    await main.DiagnosticFullscreenOnDisplay(display.Bounds);
+                    await Observe("fullscreen from maximized", (display.Bounds.Width, display.Bounds.Height));
+                    await ObserveExit();
+                    await Observe("restored maximized", maximized);
+                    if (main.WindowState != WindowState.Maximized)
+                        throw new InvalidOperationException("Fullscreen lost the maximized window state.");
+                    main.WindowState = WindowState.Normal;
+                    placement.Restore(handle, minimized: false);
+                    await Observe("normal", original);
+                }
             }
             finally { await share.Stop(); }
+
+            async Task ObserveExit()
+            {
+                // Sample only this synthetic window, including the handoff to
+                // the restored controls. The video can move anywhere on it.
+                int frames = 0, missing = 0, flashes = 0;
+                void Sample(Packet packet)
+                {
+                    int gray = 0, bright = 0, total = 0;
+                    for (int y = 8; y < packet.Height; y += 16)
+                    for (int x = 8; x < packet.Width; x += 16)
+                    {
+                        int index = (y * packet.Width + x) * 4;
+                        int b = packet.Bytes[index], g = packet.Bytes[index + 1], r = packet.Bytes[index + 2];
+                        if (b is >= 36 and <= 175 && Math.Abs(b - r) <= 2 && Math.Abs(g - r) <= 2) gray++;
+                        if (b > 235 && g > 235 && r > 235) bright++;
+                        total++;
+                    }
+                    Interlocked.Increment(ref frames);
+                    if (gray * 100 < total) Interlocked.Increment(ref missing);
+                    if (bright * 10 > total * 9) Interlocked.Increment(ref flashes);
+                }
+                share.Data += Sample;
+                try
+                {
+                    await main.DiagnosticWindowed();
+                    await Task.Delay(150);
+                }
+                finally { share.Data -= Sample; }
+                samples.Add(new { stage = "exit", frames, missing, flashes });
+                if (frames == 0 || missing != 0 || flashes != 0)
+                    throw new InvalidOperationException($"Exit capture sampled {frames} frames, {missing} without video and {flashes} white flashes.");
+            }
 
             async Task<(int, int)> Observe(string stage, (int, int)? expected = null)
             {
@@ -175,8 +213,11 @@ internal static class WindowCaptureDiagnostics
                     throw new InvalidOperationException($"Share target changed at {stage}.");
                 var changed = new TaskCompletionSource<(int, int)>(TaskCreationOptions.RunContinuationsAsynchronously);
                 int first = -1;
+                int lastWidth = 0, lastHeight = 0;
                 void Sample(Packet packet)
                 {
+                    lastWidth = packet.Width;
+                    lastHeight = packet.Height;
                     if (expected.HasValue && expected.Value != (packet.Width, packet.Height)) return;
                     int offset = (packet.Width * (packet.Height / 2) + packet.Width / 3) * 4;
                     int gray = packet.Bytes[offset];
@@ -190,7 +231,7 @@ internal static class WindowCaptureDiagnostics
                     if (await Task.WhenAny(changed.Task, failure.Task, Task.Delay(Timeout)) == failure.Task)
                         throw await failure.Task;
                     if (!changed.Task.IsCompletedSuccessfully)
-                        throw new InvalidOperationException($"Did not capture changing video at {stage} ({expected}).");
+                        throw new InvalidOperationException($"Did not capture changing video at {stage}. Expected {expected}, received {lastWidth} × {lastHeight}.");
                     var (width, height) = await changed.Task;
                     samples.Add(new { stage, width, height });
                     return (width, height);

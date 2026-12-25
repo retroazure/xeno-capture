@@ -38,6 +38,7 @@ internal sealed partial class Direct3DHost
         bool entryAnimating;
         bool motionTimerUnavailable;
         long motionRedrawAt;
+        long dockInterval;
         PresentedFrame lastMotionFrame;
 
         readonly record struct CaptureSnapshot(bool Enabled, bool HasFrame, PixelLayout? Layout,
@@ -203,7 +204,7 @@ internal sealed partial class Direct3DHost
             else
             {
                 // Keep the swap chain attached during the layout change.
-                if (host.inactiveWaiter != null) preview?.ResetForLayout();
+                if (host.inactiveWaiter != null) preview?.ResetForLayout(requested);
                 entryAnimating = false;
                 motionRedrawAt = 0;
                 refreshChecked = 0;
@@ -228,6 +229,7 @@ internal sealed partial class Direct3DHost
             cadenceDue = 0;
             interpolationStep = 0;
             cadenceScheduledPeriod = 0;
+            firstVfgDraw = 0;
             generatedTiming = default;
             consumedDeadline = 0;
             highRateCadence = default;
@@ -380,10 +382,10 @@ internal sealed partial class Direct3DHost
                 Renderer.PresentationScale = FullscreenMotion.Scale(started == 0 ? 0 : Clock.Now - started);
             }
         }
-        bool Present(PresentedFrame frame, bool restoreSource = false)
+        bool Present(PresentedFrame frame, bool restoreSource = false, bool docking = false)
         {
-            bool accepted = Renderer.Present(allowBlocking: frame.Kind == PresentationKind.Source || restoreSource,
-                syncInterval: host.SmoothSourcePacing ? 1u : 0u);
+            bool accepted = Renderer.Present(allowBlocking: !docking && (frame.Kind == PresentationKind.Source || restoreSource),
+                syncInterval: !docking && host.SmoothSourcePacing ? 1u : 0u);
             host.LastSubmissionMs = Renderer.LastUploadDrawMs;
             Volatile.Write(ref host.enhancedUpscalingActive, Renderer.UsedEnhancedUpscaling);
             Volatile.Write(ref host.rtxVideoRequested, Renderer.RtxVideoRequested);
@@ -394,7 +396,7 @@ internal sealed partial class Direct3DHost
             // Startup and the Auto-size handoff are not sustained throughput.
             // Observe the active scaler before choosing a lower multiplier.
             if (Renderer.DlssPreparing) highRateCadence = default;
-            else if (!entryAnimating && host.FrameGenerationActive && MonitorRate(multiplier, contentFramePeriod)
+            else if (!docking && !entryAnimating && host.FrameGenerationActive && MonitorRate(multiplier, contentFramePeriod)
                 && (!Renderer.UseVfg || Renderer.VfgGenerated > 0 || Renderer.VfgFailure != null)
                 && (!Renderer.UseDlssGeneration || Renderer.DlssGenerated > 0 || Renderer.DlssGenerationFailure != null))
                 highRateCadence.Observe(lastPresentedAt, contentFramePeriod, multiplier);
@@ -409,6 +411,7 @@ internal sealed partial class Direct3DHost
                 Interlocked.Increment(ref host.generatedPresentations);
             if (frame.Kind == PresentationKind.Repeated) Interlocked.Increment(ref host.repeatedPresentations);
             host.FramePresented?.Invoke(frame);
+            if (docking) return true;
             var displayObserver = host.DiagnosticDisplayFrame;
             bool trackGrid = host.FrameGenerationActive && !entryAnimating && host.SmoothSourcePacing && refreshHz > 1;
             bool trackSource = !trackGrid && consumedDeadline > 0 && !entryAnimating && host.SteadyFullscreenPacing;
@@ -428,6 +431,7 @@ internal sealed partial class Direct3DHost
             Volatile.Write(ref host.dlssStatus, Renderer.DlssStatus);
             Volatile.Write(ref host.dlssFallbackReason, Renderer.DlssFallbackReason);
             Volatile.Write(ref host.vsrFeatureCreations, Renderer.VsrFeatureCreations);
+            Volatile.Write(ref host.vfgSessionCreations, Renderer.VfgSessionCreations);
             Volatile.Write(ref host.aiVideoActive, Renderer.AiVideoActive);
             Volatile.Write(ref host.aiVideoStatus, Renderer.AiVideoStatus);
             Volatile.Write(ref host.aiVideoFallbackReason, Renderer.AiVideoFallbackReason);
@@ -461,7 +465,15 @@ internal sealed partial class Direct3DHost
         void RenderFullscreenExit(FullscreenDockMotion docking)
         {
             long presentedAt = docking.PresentedAt;
-            if (preview?.CanRedrawFullscreenMotion != true || (presentedAt != 0 && docking.Sample(presentedAt).Complete))
+            // A second F11 can arrive before the first fullscreen draw.
+            // Return immediately if there is no image to animate.
+            if (preview?.CanRedrawFullscreenMotion != true)
+            {
+                docking.Finished.TrySetResult();
+                host.signal.WaitOne();
+                return;
+            }
+            if (presentedAt != 0 && docking.Sample(presentedAt).Complete)
             {
                 host.signal.WaitOne();
                 return;
@@ -471,15 +483,30 @@ internal sealed partial class Direct3DHost
             if (presentedAt == 0)
             {
                 entryAnimating = false;
+                double rate = DisplayTiming.RefreshRate(window);
+                dockInterval = rate > 1 ? (long)Math.Round(10_000_000 / Math.Clamp(rate, 30, 240)) : EntryRedrawInterval;
                 // Docking uses physical pixels. Size once from the canvas and
                 // ignore intermediate WPF layout or DPI changes while it moves.
                 Renderer.Resize(docking.CanvasSize.Width, docking.CanvasSize.Height);
             }
-            long sampleTime = Clock.Now;
-            Renderer.RedrawFullscreenMotion(docking.Sample(sampleTime).Clip);
-            if (Present(lastMotionFrame with { Kind = PresentationKind.Repeated }))
+            // Keep the first pose continuous with fullscreen. Between new
+            // captures, move the last prepared image at the display rate.
+            using var next = presentedAt == 0 ? null : TakeLatestFrame();
+            long drawAt = Clock.Now;
+            long sampleTime = docking.NextPose(drawAt, dockInterval);
+            var clip = docking.Sample(sampleTime).Clip;
+            if (next != null) Renderer.Draw(next, host.Sharpness, host.Upscaler, dock: clip);
+            else Renderer.RedrawFullscreenMotion(clip);
+            var frame = next == null ? lastMotionFrame with { Kind = PresentationKind.Repeated }
+                : new PresentedFrame(next.Time, next.Duration);
+            if (Present(frame, docking: true))
                 docking.Presented(presentedAt == 0 ? lastPresentedAt : sampleTime);
-            motionRedrawAt = sampleTime + EntryRedrawInterval;
+
+            // The desktop compositor can run at a different frequency than
+            // the selected display. Keep a steady clock and skip missed slots.
+            if (presentedAt == 0) motionRedrawAt = drawAt;
+            motionRedrawAt += dockInterval;
+            if (motionRedrawAt <= drawAt) motionRedrawAt = drawAt + dockInterval;
         }
 
         bool WaitForMotionRedraw()

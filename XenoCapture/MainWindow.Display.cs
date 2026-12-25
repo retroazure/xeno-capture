@@ -9,7 +9,6 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
-using System.Windows.Shell;
 using System.Windows.Threading;
 using Screen = System.Windows.Forms.Screen;
 
@@ -89,9 +88,6 @@ public partial class MainWindow
         internal readonly WindowPlacement Placement;
         internal readonly System.Drawing.Rectangle? Landing;
         internal readonly Func<System.Drawing.Rectangle> Display;
-        internal readonly WindowChrome? Chrome;
-        internal readonly WindowStyle Style;
-        internal readonly ResizeMode Resize;
         internal readonly double MinWidth, MinHeight;
         internal readonly TaskCompletionSource Finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal FullscreenExitControl? Controls;
@@ -104,9 +100,6 @@ public partial class MainWindow
             Placement = WindowPlacement.Capture(new WindowInteropHelper(window).Handle);
             Landing = window.EmbeddedPreviewBounds();
             Display = display;
-            Chrome = WindowChrome.GetWindowChrome(window);
-            Style = window.WindowStyle;
-            Resize = window.ResizeMode;
             MinWidth = window.MinWidth;
             MinHeight = window.MinHeight;
         }
@@ -148,9 +141,8 @@ public partial class MainWindow
         PlayerLayout.Background = Brushes.Black;
         if (WindowState != WindowState.Normal) WindowState = WindowState.Normal;
         MinWidth = MinHeight = 0;
-        WindowStyle = WindowStyle.None;
-        ResizeMode = ResizeMode.CanMinimize;
-        WindowChrome.SetWindowChrome(this, null);
+        // WindowChrome already extends the client area across the title bar.
+        // Leave it attached so Windows never paints a temporary system frame.
         FitFullscreen();
         StateChanged += RefreshFullscreen;
         state.Motion = new FullscreenWindowPop(new WindowInteropHelper(this).Handle, embeddedPreview, animate);
@@ -165,26 +157,22 @@ public partial class MainWindow
         state.Exiting = true;
         StateChanged -= RefreshFullscreen;
         state.Controls?.Dispose();
-        state.Motion?.Stop(clear: true);
+        state.Motion?.Stop(clear: true, redraw: false);
         try
         {
             if (!closing)
             {
-                WindowStyle = state.Style;
-                ResizeMode = state.Resize;
                 MinWidth = state.MinWidth;
                 MinHeight = state.MinHeight;
-                WindowChrome.SetWindowChrome(this, state.Chrome);
-                RegisterChromeHook();
+                AppLayout.Visibility = Visibility.Visible;
+                PlayerLayout.Background = null;
                 state.Placement.Restore(new WindowInteropHelper(this).Handle, WindowState == WindowState.Minimized);
+                UpdateLayout();
             }
         }
         finally
         {
             fullscreen = null;
-            AppLayout.Visibility = Visibility.Visible;
-            PlayerLayout.Background = null;
-            if (!closing) UpdateLayout();
             state.Finished.TrySetResult();
         }
     }

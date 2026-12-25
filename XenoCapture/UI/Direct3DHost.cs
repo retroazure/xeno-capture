@@ -100,6 +100,8 @@ internal sealed partial class Direct3DHost : HwndHost
     AiVideoSettings aiVideo=AiVideoSettings.Off;bool aiVideoActive;string aiVideoStatus="Off";string? aiVideoFallbackReason;
     public AiVideoSettings AiVideo {get=>Volatile.Read(ref aiVideo);set{lock(gate){if(!stopping){Volatile.Write(ref aiVideo,AiVideoSettings.Validate(value));signal.Set();}}}}
     long vsrFeatureCreations;
+    int vfgSessionCreations;
+    internal int VfgSessionCreations => Volatile.Read(ref vfgSessionCreations);
     internal long VsrFeatureCreations => Volatile.Read(ref vsrFeatureCreations);
     public bool AiVideoActive=>Volatile.Read(ref aiVideoActive);
     public string AiVideoStatus=>Volatile.Read(ref aiVideoStatus);
@@ -295,7 +297,7 @@ internal sealed partial class Direct3DHost : HwndHost
     {
         lock (gate)
         {
-            if (stopping || !active || fullscreenDock != null) return;
+            if (stopping || !active) return;
             // A running interpolator makes this decision against its last distinct
             // image, so it can recover the phase after a stretched game frame.
             bool halfRate = duplicates is (DuplicateMode.HalfRate or DuplicateMode.OriginalsOnly)
@@ -334,7 +336,9 @@ internal sealed partial class Direct3DHost : HwndHost
                 if (steadyFullscreenPacing && captureClock.Locked) latestDeadline = due;
             }
             else captureClock = default;
-            if (wake) signal.Set();
+            // Docking wakes on the next display slot and takes the newest
+            // capture. Arrivals must not interrupt that wait.
+            if (wake && fullscreenDock == null) signal.Set();
         }
     }
     void Run(nint window) => new RenderLoop(this, window).Run();
