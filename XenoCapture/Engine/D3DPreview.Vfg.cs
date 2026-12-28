@@ -20,7 +20,7 @@ internal sealed unsafe partial class D3DPreview
         static VfgApi? instance;
         static object? sync;
         internal static VfgApi Instance => LazyInitializer.EnsureInitialized(ref instance, ref sync, static () => new VfgApi());
-        internal readonly string Directory;
+        internal readonly VfxRuntime.VerifiedLibraries Libraries;
         internal readonly nint Cuda, Image, Effects;
         internal readonly Create Start;
 #if !XENO_RUST
@@ -31,21 +31,30 @@ internal sealed unsafe partial class D3DPreview
 
         VfgApi()
         {
-            Directory = VfxRuntime.Resolve() ?? throw new RtxVideoUnavailableException("VFG requires NVIDIA Video Effects");
+            string directory = VfxRuntime.Resolve() ?? throw new RtxVideoUnavailableException("VFG requires NVIDIA Video Effects");
+            Libraries = new VfxRuntime.VerifiedLibraries(directory);
+            try
+            {
 #if !XENO_RUST
-            nint bridge = Bridge = VfxRuntime.LoadBridge();
+                Bridge = VfxRuntime.LoadBridge();
 #endif
-            Cuda = VfxRuntime.Load(Directory, "cudart64_12.dll");
-            Image = VfxRuntime.Load(Directory, "NVCVImage.dll");
-            VfxRuntime.Load(Directory, "nvngxruntime.dll");
-            Effects = VfxRuntime.Load(Directory, "NVVideoEffects.dll");
-            VfxRuntime.Load(Directory, "nvVFXVideoFrameGeneration.dll");
+                Cuda = Libraries.Load("cudart64_12.dll");
+                Image = Libraries.Load("NVCVImage.dll");
+                Libraries.Load("nvngxruntime.dll");
+                Effects = Libraries.Load("NVVideoEffects.dll");
+                Libraries.Load("nvVFXVideoFrameGeneration.dll");
+            }
+            catch
+            {
+                Libraries.Dispose();
+                throw;
+            }
 #if XENO_RUST
             Start = RustCore.xeno_vfg_open;
             Destroy = RustCore.xeno_effect_close;
 #else
             T Function<T>(string name) where T : Delegate =>
-                Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(bridge, name));
+                Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(Bridge, name));
             Start = Function<Create>("XenoVfgCreate");
             Generate = Function<Render>("XenoVfgRender");
             Destroy = Function<GpuSdk.Destroy>("XenoVfgDestroy");

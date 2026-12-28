@@ -5,5 +5,16 @@ artifacts/
 .vs/
 *.user
 
+# Local signing material, credentials and diagnostic memory dumps
+*.pfx
+*.p12
+*.pem
+*.key
+*.snk
+*.dmp
+.env
+.env.*
+!.env.example
+
 # Install the NVIDIA RTX Video SDK locally before building.
 /XenoCapture/ThirdParty/RTXVideo/

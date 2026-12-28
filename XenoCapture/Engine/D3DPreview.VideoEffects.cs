@@ -23,8 +23,8 @@ internal sealed unsafe partial class D3DPreview
         VideoEffectsApi()
         {
             var api = VfgApi.Instance;
-            VfxRuntime.Load(api.Directory, "nvngx_vsr.dll");
-            VfxRuntime.Load(api.Directory, "nvVFXVideoSuperRes.dll");
+            api.Libraries.Load("nvngx_vsr.dll");
+            api.Libraries.Load("nvVFXVideoSuperRes.dll");
 #if XENO_RUST
             Start = RustCore.xeno_sr_open;
             Run = RustCore.xeno_sr_run;

@@ -154,10 +154,12 @@ internal sealed class GpuInstaller : IDisposable
             VfxRuntime.RequireLocalDirectory(dir);
             foreach (var path in Directory.EnumerateFileSystemEntries(dir))
             {
-                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                var attributes = File.GetAttributes(path);
+                if ((attributes & FileAttributes.ReparsePoint) != 0)
                     throw new InvalidDataException("Linked runtime files are unsupported.");
                 string relative = Path.GetRelativePath(folder, path).Replace('\\', '/');
-                if (relative != "rife" && !GpuRuntime.Files.Any(f => f.Name == relative))
+                bool directory = (attributes & FileAttributes.Directory) != 0;
+                if (directory ? relative != "rife" : !GpuRuntime.Files.Any(f => f.Name == relative))
                     throw new InvalidDataException("Unexpected runtime file.");
             }
         }

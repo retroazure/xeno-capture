@@ -71,7 +71,7 @@ internal sealed class AndroidUsbCaptureBackend(bool detectUsb = true, bool playA
             throw new InvalidOperationException("The Android USB preview needs a local XenoCapture.exe.");
         previewClient = File.OpenRead(executable);
         job = new AndroidProcessJob();
-        bridge = new AndroidPreviewBridge(job, folder);
+        bridge = new AndroidPreviewBridge(job, folder, playAudio);
     }
 
     public Packet? Read()
@@ -163,21 +163,15 @@ internal sealed class AndroidUsbCaptureBackend(bool detectUsb = true, bool playA
             UseShellExecute = false
         };
         foreach (string argument in arguments) info.ArgumentList.Add(argument);
-        foreach (string name in new[]
-        {
-            "ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_ADDRESS", "ANDROID_ADB_SERVER_PORT", "ADB_SERVER_PORT",
-            "ADB_VENDOR_KEYS", "ADB_TRACE", "ANDROID_SERIAL", "SCRCPY_SERVER_PATH", "SCRCPY_ICON_PATH", AndroidPreviewBridge.PipeVariable, AndroidPreviewBridge.ParentVariable,
-            "SDL3_DYNAMIC_API", "SDL_OPENGL_LIBRARY", "SDL_EGL_LIBRARY", "SDL_VULKAN_LIBRARY"
-        }) info.Environment.Remove(name);
-
-        foreach (string name in info.Environment.Keys.ToArray())
-        {
-            if (name.StartsWith("DOTNET_", StringComparison.OrdinalIgnoreCase) ||
-                name.StartsWith("CORECLR_", StringComparison.OrdinalIgnoreCase) ||
-                name.StartsWith("COMPLUS_", StringComparison.OrdinalIgnoreCase) ||
-                name.StartsWith("COR_", StringComparison.OrdinalIgnoreCase)) info.Environment.Remove(name);
-        }
-
+        // The helper and its command shim need Windows paths, not the calling
+        // shell's credentials, runtime hooks, or library search overrides.
+        info.Environment.Clear();
+        info.Environment["SystemRoot"] = info.Environment["WINDIR"] = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        info.Environment["USERPROFILE"] = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        info.Environment["LOCALAPPDATA"] = local;
+        info.Environment["APPDATA"] = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        info.Environment["TEMP"] = info.Environment["TMP"] = Path.Combine(local, "Temp");
         info.Environment["PATH"] = Environment.SystemDirectory;
         info.Environment["ADB"] = Path.Combine(AppContext.BaseDirectory, "XenoCapture.exe");
         info.Environment["SCRCPY_SERVER_PATH"] = Path.Combine(folder, "scrcpy-server");

@@ -15,11 +15,11 @@ namespace XenoCapture.Engine;
 
 internal static class AndroidUsbProtocolDiagnostics
 {
-    internal static async Task Run(AndroidUsbCaptureBackend backend, string? expectedMaxFps)
+    internal static async Task Run(AndroidUsbCaptureBackend backend, string? expectedMaxFps, bool playAudio)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(18));
         using var key = RSA.Create(2048);
-        var phone = new FakePhone(key, expectedMaxFps);
+        var phone = new FakePhone(key, expectedMaxFps, playAudio);
         var connection = new AndroidAdbConnection(phone);
         try
         {
@@ -33,8 +33,6 @@ internal static class AndroidUsbProtocolDiagnostics
         }
 
         var preview = backend.CreatePreviewProcess("Xeno USB transport diagnostic");
-        preview.ArgumentList.Remove("--no-audio");
-        if (!preview.ArgumentList.Contains("--audio-codec=raw")) preview.ArgumentList.Add("--audio-codec=raw");
         using var process = backend.PreviewJob!.Start(preview);
         await phone.ShellStarted.Task.WaitAsync(deadline.Token);
         if (!phone.FrameRateMatches)
@@ -64,7 +62,7 @@ internal static class AndroidUsbProtocolDiagnostics
         await process.WaitForExitAsync(deadline.Token);
     }
 
-    sealed class FakePhone(RSA key, string? expectedMaxFps) : IAndroidUsb
+    sealed class FakePhone(RSA key, string? expectedMaxFps, bool playAudio) : IAndroidUsb
     {
         const uint Connect = 0x4e584e43, Auth = 0x48545541, Open = 0x4e45504f,
             Okay = 0x59414b4f, WritePacket = 0x45545257, Close = 0x45534c43;
@@ -149,7 +147,7 @@ internal static class AndroidUsbProtocolDiagnostics
                     break;
                 case Okay when remote == VideoId:
                     videoReceived = true;
-                    if (audioReceived) MediaAcknowledged.TrySetResult();
+                    if (!playAudio || audioReceived) MediaAcknowledged.TrySetResult();
                     break;
                 case Okay when remote == AudioId:
                     audioReceived = true;
@@ -169,7 +167,7 @@ internal static class AndroidUsbProtocolDiagnostics
             else if (service.StartsWith("shell:CLASSPATH=/data/local/tmp/scrcpy-server.jar ", StringComparison.Ordinal) &&
                 service.Contains(" control=false", StringComparison.Ordinal) &&
                 service.Contains(" tunnel_forward=true", StringComparison.Ordinal) &&
-                service.Contains(" audio_codec=raw", StringComparison.Ordinal))
+                service.Contains(playAudio ? " audio_codec=raw" : " audio=false", StringComparison.Ordinal))
             {
                 string[] args = service.Split(' ');
                 var frameRateArgs = args.Where(static arg => arg.StartsWith("max_fps=", StringComparison.Ordinal));
@@ -194,7 +192,7 @@ internal static class AndroidUsbProtocolDiagnostics
                 "h264"u8.CopyTo(metadata.AsSpan(65));
                 Reply(WritePacket, VideoId, local, metadata);
             }
-            else if (mediaAddress != null && service == mediaAddress && audioLocal == 0)
+            else if (playAudio && mediaAddress != null && service == mediaAddress && audioLocal == 0)
             {
                 audioLocal = local;
                 Stage = "waiting for media acknowledgements";

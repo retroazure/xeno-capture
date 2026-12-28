@@ -19,6 +19,10 @@ The base app supports HDMI preview, recording, image scaling, standard motion mo
 
 The open package is being prepared for review. Local builds are unsigned. See the [Code signing policy](SIGNING.md) and [Privacy policy](PRIVACY.md).
 
+Download from [Xeno Capture releases](https://github.com/retroazure/xeno-capture/releases) and compare the ZIP's SHA-256 with the published digest before extracting it into a fresh folder. A matching digest checks the download but does not authenticate the publisher. Keep Windows security protections enabled. Xeno runs without administrator privileges.
+
+GPU setup verifies versioned files before activation. For the separately installed NVIDIA Video Effects package, Xeno checks all 18 DLLs in the library folder before the first effect loads and keeps those files open while the API is in use. If verification fails, close Xeno, keep the suspect folder separate for inspection and reinstall through the app. Avoid mixing files from different builds.
+
 ## Scope
 
 The HDMI workflow starts with an unprotected SDR signal and ends with local preview, audio monitoring, or files. Android phones can also be previewed over a USB data cable. A 1080p60 signal with stereo audio is a good starting point for console capture. Active video playback requests that Windows keep the system and display awake until the capture session disconnects or the app closes. Console rendering and controller input stay on the console. Game emulation, live streaming, HDR, VRR, and protected HDMI capture are outside the app's scope.
@@ -221,7 +225,7 @@ The Android helper uses zero added video buffering. With frame generation and di
 - Optional local MP4 recording with H.264 video and AAC audio at the capture source frame rate, including fractional rates. Selectable 20/40/80/120 Mbps.
 - Match-input, 1080p, 1440p and 4K recording sizes, with aspect-preserving bicubic resizing.
 - Stereo audio meters, input-resolution PNG snapshots and a local recording folder selector.
-- Local preferences under `%LOCALAPPDATA%\XenoCapture\settings.json`. Inputs connect only after you click Play.
+- Local preferences under `%LOCALAPPDATA%\XenoCaptureRust\settings.json` for the Rust build or `%LOCALAPPDATA%\XenoCapture\settings.json` for the managed build. Inputs connect only after you click Play.
 
 ## Performance and quality limits
 

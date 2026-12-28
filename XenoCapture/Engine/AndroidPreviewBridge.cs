@@ -28,7 +28,9 @@ internal sealed class AndroidPreviewBridge : IDisposable
     const string ServerClass = "com.genymobile.scrcpy.Server";
     const string ScrcpyVersion = "5.0.1";
     const int MaxRequest = 4096;
+    const int MaxReply = 256; // The longest reply is the single synthetic device listing.
     readonly AndroidProcessJob job;
+    readonly bool playAudio;
     readonly string serverPath;
     readonly CancellationTokenSource stopped = new();
     readonly TcpListener media = new(IPAddress.Loopback, 0);
@@ -37,11 +39,16 @@ internal sealed class AndroidPreviewBridge : IDisposable
     readonly Task pipeLoop;
     AndroidAdbConnection? device;
     string? target;
-    int serverStarted;
+    enum ServerState { WaitingForUpload, Uploading, Ready, Started }
+    int serverState;
 
-    internal AndroidPreviewBridge(AndroidProcessJob job, string folder)
+    bool Advance(ServerState from, ServerState to) =>
+        Interlocked.CompareExchange(ref serverState, (int)to, (int)from) == (int)from;
+
+    internal AndroidPreviewBridge(AndroidProcessJob job, string folder, bool playAudio)
     {
         this.job = job;
+        this.playAudio = playAudio;
         serverPath = Path.Combine(folder, "scrcpy-server");
         media.ExclusiveAddressUse = true;
         media.Start(8);
@@ -75,16 +82,19 @@ internal sealed class AndroidPreviewBridge : IDisposable
             byte[] status = new byte[1];
             await pipe.ReadExactlyAsync(status).ConfigureAwait(false);
             if (status[0] != 0) return 1;
-            using var output = new MemoryStream();
-            await pipe.CopyToAsync(output).ConfigureAwait(false);
-            if (output.Length != 0)
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            byte[] output = new byte[MaxReply + 1];
+            int length = await pipe.ReadAtLeastAsync(output, output.Length, throwOnEndOfStream: false,
+                cancellationToken: deadline.Token).ConfigureAwait(false);
+            if (length > MaxReply) return 1;
+            if (length != 0)
             {
                 using var stdout = Console.OpenStandardOutput();
-                await stdout.WriteAsync(output.GetBuffer().AsMemory(0, (int)output.Length)).ConfigureAwait(false);
+                await stdout.WriteAsync(output.AsMemory(0, length)).ConfigureAwait(false);
             }
             return 0;
         }
-        catch (Exception error) when (error is IOException or TimeoutException or UnauthorizedAccessException)
+        catch (Exception error) when (error is IOException or TimeoutException or UnauthorizedAccessException or OperationCanceledException)
         {
             return 1;
         }
@@ -128,9 +138,9 @@ internal sealed class AndroidPreviewBridge : IDisposable
 
     async Task HandleCommandAsync(NamedPipeServerStream pipe)
     {
-        using (pipe)
+        try
         {
-            try
+            using (pipe)
             {
                 if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out uint pid) || !job.Contains(pid)) return;
 
@@ -150,9 +160,10 @@ internal sealed class AndroidPreviewBridge : IDisposable
                 if (output == null) return;
                 await pipe.WriteAsync(Encoding.ASCII.GetBytes("\0" + output), deadline.Token).ConfigureAwait(false);
             }
-            catch (Exception error) when (error is IOException or JsonException or OperationCanceledException or SocketException or ObjectDisposedException) { }
-            finally { pipeSlots.Release(); }
         }
+        catch (Exception error) when (error is IOException or InvalidDataException or JsonException or OperationCanceledException or SocketException or ObjectDisposedException) { }
+        // Close the pipe before allowing another instance at the Windows limit.
+        finally { pipeSlots.Release(); }
     }
 
     async Task<string?> ExecuteAsync(string[] args, CancellationToken token)
@@ -176,18 +187,19 @@ internal sealed class AndroidPreviewBridge : IDisposable
             media.Stop();
             return "";
         }
-        if (args is [_, _, "push", var file, RemoteJar] && string.Equals(file, serverPath, StringComparison.OrdinalIgnoreCase))
+        if (args is [_, _, "push", var file, RemoteJar] && string.Equals(file, serverPath, StringComparison.OrdinalIgnoreCase)
+            && Advance(ServerState.WaitingForUpload, ServerState.Uploading))
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(TimeSpan.FromSeconds(8));
             await PushServerAsync(usb, deadline.Token).ConfigureAwait(false);
+            Volatile.Write(ref serverState, (int)ServerState.Ready);
             return "";
         }
         if (args.Length >= 10 && args[2] == "shell" && args[3] == "CLASSPATH=" + RemoteJar &&
             args[4] == "app_process" && args[5] == "/" && args[6] == ServerClass && args[7] == ScrcpyVersion &&
             target != null && args[8] == "scid=" + target["localabstract:scrcpy_".Length..] &&
-            args[9..].All(IsSafeOption) && args.Contains("control=false") && args.Contains("clipboard_autosync=false") &&
-            args.Contains("tunnel_forward=true") && Interlocked.Exchange(ref serverStarted, 1) == 0)
+            AllowsServerOptions(args.AsSpan(9), playAudio) && Advance(ServerState.Ready, ServerState.Started))
         {
             string shell = string.Join(' ', args, 3, args.Length - 3);
             using var channel = await usb.OpenAsync("shell:" + shell, token).ConfigureAwait(false);
@@ -198,23 +210,40 @@ internal sealed class AndroidPreviewBridge : IDisposable
         return null;
     }
 
-    static bool IsSafeOption(string option)
+    // Validate the actual server request against the session's consent, even
+    // if the helper omits an argument or changes its defaults.
+    internal static bool AllowsServerOptions(ReadOnlySpan<string> options, bool playAudio)
     {
-        int separator = option.IndexOf('=');
-        if (separator <= 0 || option.Length > 160) return false;
-        string value = option[(separator + 1)..];
-        return option[..separator] switch
+        var names = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+        foreach (string option in options)
+        {
+            int separator = option.IndexOf('=');
+            if (separator <= 0 || option.Length > 160) return false;
+            string name = option[..separator];
+            if (!names.Add(name) || !IsSafeOption(name, option[(separator + 1)..])) return false;
+        }
+        if (!names.Contains("control") || !names.Contains("clipboard_autosync") ||
+            !names.Contains("tunnel_forward") || !names.Contains("max_size"))
+            return false;
+        // scrcpy omits audio_source when the output device is the default.
+        return playAudio
+            ? !names.Contains("audio") && names.Contains("audio_codec")
+            : names.Contains("audio") && !names.Contains("audio_codec") && !names.Contains("audio_source");
+    }
+
+    static bool IsSafeOption(string name, string value) =>
+        name switch
         {
             "control" or "clipboard_autosync" or "audio" => value == "false",
             "tunnel_forward" => value == "true",
             "audio_source" => value == "output",
             "audio_codec" => value == "raw",
             "log_level" => value is "verbose" or "debug" or "info" or "warn" or "error",
-            "video_bit_rate" or "max_size" or "max_fps" => value.Length > 0 &&
-                value.All(static c => char.IsAsciiDigit(c) || c == '.'),
+            "video_bit_rate" => value is "4000000" or "5000000" or "8000000",
+            "max_size" => value is "1280" or "1920",
+            "max_fps" => value is "30" or "60",
             _ => false
         };
-    }
 
     static bool IsScrcpyEndpoint(string endpoint)
     {

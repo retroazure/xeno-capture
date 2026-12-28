@@ -33,6 +33,7 @@ internal static class EngineContracts
     internal static object Run()
     {
         FormatDiagnostics.VerifyDefaults();
+        AndroidUsbDiagnostics.VerifyHelperPolicy();
         var results = new Dictionary<string, string>();
         void Fixture(string name, Action<BinaryWriter> write)
         {

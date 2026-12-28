@@ -40,6 +40,7 @@ internal static class GpuSetupDiagnostics
         }
         catch (DirectoryNotFoundException) { }
         Require(!Directory.Exists(root), "Missing runtimes must not trigger installation.");
+        CheckVideoEffectsLayout(folder);
         Require(GpuInstaller.IsReleaseAsset(new Uri("https://release-assets.githubusercontent.com/file")) &&
             !GpuInstaller.IsReleaseAsset(new Uri("https://release-assets.githubusercontent.com.invalid/file")) &&
             !GpuInstaller.IsReleaseAsset(new Uri("http://release-assets.githubusercontent.com/file")) &&
@@ -151,5 +152,26 @@ internal static class GpuSetupDiagnostics
         using var model = GpuSdk.OpenVerifiedModel(GpuRuntime.Folder);
         return new { result = "PASS", verifiedFiles = GpuRuntime.Files.Length, download,
             extracted = true, imported = true, retryAfterInstall = true, consent = true };
+    }
+
+    static void CheckVideoEffectsLayout(string folder)
+    {
+        var test = Directory.CreateDirectory(Path.Combine(folder, "Vfx-" + Guid.NewGuid().ToString("N")));
+        try
+        {
+            foreach (string name in new[] { "unexpected.dll", "nppc64_12.dll" })
+            {
+                string path = Path.Combine(test.FullName, name);
+                using (var bad = File.Open(path, FileMode.CreateNew, FileAccess.Write)) bad.WriteByte(0);
+                try
+                {
+                    VfxRuntime.VerifyLibraries(test.FullName);
+                    throw new InvalidOperationException("Unverified Video Effects library accepted.");
+                }
+                catch (InvalidDataException) { }
+                finally { File.Delete(path); }
+            }
+        }
+        finally { test.Delete(); }
     }
 }

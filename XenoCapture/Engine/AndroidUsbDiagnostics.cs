@@ -25,7 +25,7 @@ internal static class AndroidUsbDiagnostics
         CheckPreviewOptions(secondBackend, 1280, null, "8M", playAudio: true);
         if (secondBackend.CreatePreviewProcess("Diagnostic phone preview").Environment["SDL_RENDER_VSYNC"] != "0")
             throw new InvalidOperationException("Dynamic FPS could be throttled by the off-screen helper's display sync.");
-        CheckLibraryOverride();
+        VerifyHelperPolicy();
         await MainWindow.CheckPhonePreviewDefaults();
 
         var first = new CaptureStream(() => firstBackend, TimeSpan.FromSeconds(2));
@@ -50,8 +50,8 @@ internal static class AndroidUsbDiagnostics
             if (!IsWriteDenied(Path.Combine(firstFolder, "scrcpy-server")) || !IsWriteDenied(Path.Combine(secondFolder, "scrcpy-server")))
                 throw new InvalidOperationException("A staged helper file is writable during capture.");
             await CheckCommandAccess(firstBackend, firstFolder);
-            await AndroidUsbProtocolDiagnostics.Run(firstBackend, expectedMaxFps: "30");
-            await AndroidUsbProtocolDiagnostics.Run(secondBackend, expectedMaxFps: null);
+            await AndroidUsbProtocolDiagnostics.Run(firstBackend, expectedMaxFps: "30", playAudio: false);
+            await AndroidUsbProtocolDiagnostics.Run(secondBackend, expectedMaxFps: null, playAudio: true);
             using (var previewJob = new AndroidProcessJob())
             {
                 var info = firstBackend.CreatePreviewProcess("Diagnostic phone preview");
@@ -95,18 +95,37 @@ internal static class AndroidUsbDiagnostics
             throw new InvalidOperationException("The Android preview did not apply the expected launch options.");
     }
 
-    static void CheckLibraryOverride()
+    internal static void VerifyHelperPolicy()
     {
-        const string variable = "SDL3_DYNAMIC_API";
-        string? previous = Environment.GetEnvironmentVariable(variable);
-        try
-        {
-            Environment.SetEnvironmentVariable(variable, "diagnostic-unused.dll");
-            using var backend = new AndroidUsbCaptureBackend(detectUsb: false);
-            if (backend.CreatePreviewProcess("Diagnostic phone preview").Environment.ContainsKey(variable))
-                throw new InvalidOperationException("The Android helper inherited an SDL library override.");
-        }
-        finally { Environment.SetEnvironmentVariable(variable, previous); }
+        CheckHelperEnvironment();
+        string[] required = ["control=false", "clipboard_autosync=false", "tunnel_forward=true", "max_size=1280"];
+        string[] silent = [.. required, "audio=false"];
+        string[] audible = [.. required, "audio_source=output", "audio_codec=raw"];
+        if (!AndroidPreviewBridge.AllowsServerOptions(silent, false)
+            || !AndroidPreviewBridge.AllowsServerOptions(audible, true)
+            || !AndroidPreviewBridge.AllowsServerOptions([.. required, "audio_codec=raw"], true)
+            || !AndroidPreviewBridge.AllowsServerOptions([.. silent, "max_fps=30", "video_bit_rate=4000000"], false)
+            || AndroidPreviewBridge.AllowsServerOptions(required, false)
+            || AndroidPreviewBridge.AllowsServerOptions(audible, false)
+            || AndroidPreviewBridge.AllowsServerOptions([.. silent, "audio_codec=raw"], false)
+            || AndroidPreviewBridge.AllowsServerOptions([.. silent, "control=false"], false)
+            || AndroidPreviewBridge.AllowsServerOptions(["control=false", "clipboard_autosync=false", "tunnel_forward=true", "audio=false"], false)
+            || AndroidPreviewBridge.AllowsServerOptions([.. silent, "video_bit_rate=999999999"], false)
+            || AndroidPreviewBridge.AllowsServerOptions([.. silent, "max_fps=.."], false)
+            || AndroidPreviewBridge.AllowsServerOptions([.. silent, "unknown=true"], false)
+            || AndroidPreviewBridge.AllowsServerOptions([.. required, "audio_source=mic", "audio_codec=raw"], true))
+            throw new InvalidOperationException("The Android command policy did not enforce session options.");
+    }
+
+    static void CheckHelperEnvironment()
+    {
+        using var backend = new AndroidUsbCaptureBackend(detectUsb: false);
+        var environment = backend.CreatePreviewProcess("Diagnostic phone preview").Environment;
+        string[] allowed = ["SystemRoot", "WINDIR", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "PATH",
+            "ADB", "SCRCPY_SERVER_PATH", "SCRCPY_ICON_PATH", "SDL_WINDOW_ACTIVATE_WHEN_SHOWN"];
+        if (!new System.Collections.Generic.HashSet<string>(allowed, StringComparer.OrdinalIgnoreCase).SetEquals(environment.Keys)
+            || environment["PATH"] != Environment.SystemDirectory)
+            throw new InvalidOperationException("The Android helper inherited an unexpected environment.");
     }
 
     static void CheckPrivateAccess(string folder)

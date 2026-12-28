@@ -6,7 +6,7 @@ Xeno Capture processes video and audio on this PC. Xeno does not upload your cap
 
 - The Rust preview stores preferences under `%LOCALAPPDATA%\XenoCaptureRust`. The managed build uses `%LOCALAPPDATA%\XenoCapture`. Preferences may include device names, playback selections and folder paths. Diagnostic commands write local reports and can write test images to the requested folder.
 - Optional GPU components, notices and model caches use `%LOCALAPPDATA%\Xeno Capture`. A compatible graphics driver is required for hardware features.
-- Android USB mirroring requires USB debugging and approval on the device. It uses a local helper, a loopback media relay and an authorization key. Phone audio is optional. USB debugging authorizes more access than screen viewing. Disconnect, revoke USB debugging authorizations on the phone and turn off USB debugging when finished.
+- Android USB mirroring requires USB debugging and approval on the device. Xeno uses a local helper, a loopback media relay and a per-user authorization key. The helper receives a limited set of Windows paths and session settings. The bridge checks that the phone command matches your audio choice and keeps device control and clipboard sync disabled. Audio is off by default. USB debugging authorizes more access than screen viewing. Disconnect, revoke USB debugging authorizations on the phone and turn off USB debugging when finished.
 
 ## Optional network requests
 
