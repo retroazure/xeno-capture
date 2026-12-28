@@ -94,6 +94,9 @@ internal sealed unsafe partial class D3DPreview
             if (settings.SmartActive)
                 AiVideoStatus = SmartHeight > 0 ? $"Smart SR · estimated {SmartHeight}p → {target.Width}×{target.Height}"
                     : $"Smart SR · original input → {target.Width}×{target.Height}";
+            if (settings.Model == VideoModel.Game)
+                AiVideoStatus = SmartHeight > 0 ? $"Game SR + AA · estimated {SmartHeight}p → {target.Width}×{target.Height}"
+                    : $"Game SR + AA · {settings.QualityName} · {target.Width}×{target.Height}";
             previousAiStatusSize = key;
         }
         return output;

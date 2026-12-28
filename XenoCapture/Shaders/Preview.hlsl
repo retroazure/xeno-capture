@@ -97,6 +97,48 @@ float3 resampleAi(float2 uv) {
  }
  return result;
 }
+static const uint GameSr = 16u;
+
+// Work on the reconstructed RGB image in the final display pass. The inner
+// cross describes fine strokes, the outer cross measures softer game detail.
+float3 gameDetail(float2 uv, float3 center, float4 nearY, float2 gradient, float range, float reduction) {
+ float y = luma(center);
+ float2 radius = clamp(1.35 * p.xy / max(sourceSize, 1), 1.5, 3.0) / p.xy;
+ float4 farY = float4(luma(aiTap(uv - float2(0, radius.y))), luma(aiTap(uv + float2(0, radius.y))),
+                      luma(aiTap(uv + float2(radius.x, 0))), luma(aiTap(uv - float2(radius.x, 0))));
+ float lo = min(min(farY.x, farY.y), min(farY.z, farY.w));
+ float hi = max(max(farY.x, farY.y), max(farY.z, farY.w));
+ float contrast = max(hi - lo, range);
+ // A narrow bright or dark line has opposite gradients across its center.
+ // Keep such strokes intact, including small HUD letters.
+ float2 peak = abs(nearY.xz + nearY.yw - 2 * y) - abs(nearY.xz - nearY.yw);
+ float preserve = smoothstep(.025, .14, max(peak.x, peak.y));
+ float2 direction = gradient + .5 * float2(farY.z - farY.w, farY.y - farY.x);
+ float dominant = max(abs(direction.x), abs(direction.y));
+ float diagonal = min(abs(direction.x), abs(direction.y));
+ float aa = (1 - preserve) * smoothstep(.045, .22, dominant) *
+            smoothstep(.08, .42, diagonal / max(dominant, .001)) / reduction;
+ [branch] if (aa > .005) {
+  float2 along = float2(-direction.y, direction.x) / max(dominant, .001) * min(radius, 1.35 / p.xy);
+  float3 smoothColor = (aiTap(uv - along) + aiTap(uv + along)) * .5;
+  center = lerp(center, smoothColor, .52 * aa);
+ }
+ // Suppress noise and avoid halos on hard silhouettes. Bound the luma
+ // change by local contrast and by the available room in every RGB channel.
+ float detail = .65 * (y - dot(farY, .25)) + .35 * (y - dot(nearY, .25));
+ float gain = smoothstep(.008, .055, contrast) * (1 - smoothstep(.20, .52, contrast));
+ float correction = detail * (.80 + 1.4 * p.z) * gain * (1 - preserve) * (1 - aa) / reduction;
+ float filtered = luma(center);
+ // Allow a few levels of extra contrast only at soft texture crests and
+ // troughs. A monotonic edge has zero opposing curvature and gets no halo.
+ float2 curvature = abs(farY.xz + farY.yw - 2 * y) - abs(farY.xz - farY.yw);
+ float allowance = clamp(.18 * max(curvature.x, curvature.y), 0, .018) * (1 - smoothstep(.16, .32, contrast));
+ float down = min(min(center.r, min(center.g, center.b)), max(0, filtered - lo + allowance));
+ float up = min(1 - max(center.r, max(center.g, center.b)), max(0, hi - filtered + allowance));
+ float limit = min(.048, .22 * contrast);
+ return center + clamp(correction, -min(limit, down), min(limit, up));
+}
+
 float3 filterAi(float2 uv, float3 center) {
  // One AI texel is enough to follow diagonal edges without averaging away
  // the detail recovered between the original capture pixels.
@@ -113,29 +155,33 @@ float3 filterAi(float2 uv, float3 center) {
  float2 gradient = float2(neighbors.z - neighbors.w, neighbors.y - neighbors.x);
  float diagonal = min(abs(gradient.x), abs(gradient.y));
  float reduction = max(1, max(aiFootprint.x, aiFootprint.y));
- // Local peaks such as thin lines and HUD glyphs can look diagonal
- // to the gradient detector. Preserve them when the center stands out.
- float outside = max(neighborLow - y, y - neighborHigh);
- float edgeBlend = 0;
- [branch] if (flags.z > 0 && outside < .05 && diagonal > max(.035, range * .20)) {
-  float2 tangent = float2(-gradient.y, gradient.x) / max(abs(gradient.x), abs(gradient.y));
-  float2 step = tangent / p.xy;
-  float edgeConfidence = 1 - smoothstep(.012, .05, outside);
-  edgeBlend = .32 * edgeConfidence * smoothstep(.035, .16, diagonal) / reduction;
-  center = lerp(center, (aiTap(uv - step) + aiTap(uv + step)) * .5, edgeBlend);
- }
+ [branch] if (sourceFormat & GameSr) {
+  center = gameDetail(uv, center, neighbors, gradient, range, reduction);
+ } else {
+  // Local peaks such as thin lines and HUD glyphs can look diagonal
+  // to the gradient detector. Preserve them when the center stands out.
+  float outside = max(neighborLow - y, y - neighborHigh);
+  float edgeBlend = 0;
+  [branch] if (flags.z > 0 && outside < .05 && diagonal > max(.035, range * .20)) {
+   float2 tangent = float2(-gradient.y, gradient.x) / max(abs(gradient.x), abs(gradient.y));
+   float2 step = tangent / p.xy;
+   float edgeConfidence = 1 - smoothstep(.012, .05, outside);
+   edgeBlend = .32 * edgeConfidence * smoothstep(.035, .16, diagonal) / reduction;
+   center = lerp(center, (aiTap(uv - step) + aiTap(uv + step)) * .5, edgeBlend);
+  }
 
- // Sharpen luma within the measured neighborhood so dark and bright
- // outlines cannot overshoot the values already in the AI output.
- [branch] if (p.z > .001) {
-  float filtered = luma(center);
-  float strength = p.z * (1 - smoothstep(.08, .30, range)) * (1 - edgeBlend) / reduction;
-  float correction = (filtered - dot(neighbors, .25)) * strength;
-  // Keep the luma adjustment within the local range and RGB headroom.
-  float darkHeadroom = min(center.r, min(center.g, center.b));
-  float lightHeadroom = 1 - max(center.r, max(center.g, center.b));
-  center += clamp(correction, max(-darkHeadroom, min(0, low - filtered)),
-      min(lightHeadroom, max(0, high - filtered)));
+  // Sharpen luma within the measured neighborhood so dark and bright
+  // outlines cannot overshoot the values already in the AI output.
+  [branch] if (p.z > .001) {
+   float filtered = luma(center);
+   float strength = p.z * (1 - smoothstep(.08, .30, range)) * (1 - edgeBlend) / reduction;
+   float correction = (filtered - dot(neighbors, .25)) * strength;
+   // Keep the luma adjustment within the local range and RGB headroom.
+   float darkHeadroom = min(center.r, min(center.g, center.b));
+   float lightHeadroom = 1 - max(center.r, max(center.g, center.b));
+   center += clamp(correction, max(-darkHeadroom, min(0, low - filtered)),
+       min(lightHeadroom, max(0, high - filtered)));
+  }
  }
  return center;
 }
@@ -196,7 +242,7 @@ float4 Preview(float4 pos:SV_POSITION,float2 uv:TEXCOORD):SV_TARGET {
  } else {
   aiColor = resampleAi(uv);
  }
- [branch] if (flags.z > 0 || p.z > .001) aiColor = filterAi(uv, aiColor);
+ [branch] if (flags.z > 0 || p.z > .001 || (sourceFormat & GameSr)) aiColor = filterAi(uv, aiColor);
  // In the RGB AI variant the last constant is the original image's share.
  [branch] if (aiFootprint.w > 0) aiColor = lerp(aiColor, chroma.SampleLevel(linearClamp, uv, 0).rgb, aiFootprint.w);
  return float4(aiColor, 1);

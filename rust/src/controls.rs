@@ -50,7 +50,7 @@ extern "system" fn xeno_choices(saved: &Choices, capped: i32) -> Choices {
         } else {
             2
         },
-        model: bounded(saved.model, 4, 0),
+        model: bounded(saved.model, 5, 0),
         profile: bounded(saved.profile, 3, 0),
     }
 }

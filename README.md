@@ -64,8 +64,11 @@ Xeno Capture starts with **Standard · Fast scaling** and **AI Video Super Resol
 | Streaming | Compression artifacts in streamed video | Balanced, Ultra |
 | Deblur | Soft edges at the original resolution | Performance, Balanced, High, Ultra |
 | Denoise | Noise at the original resolution | Performance, Balanced, High, Ultra |
+| Game SR · Experimental | Soft, low-resolution games and jagged diagonals | Performance, Balanced, High, Ultra |
 
-The four additional models require the optional NVIDIA Video Effects runtime in the local build. Xeno continues to display the source while the model loads. Check the preview status for the actual processing size or a fallback.
+**Game SR · Experimental** combines NVIDIA RTX Video Super Resolution with adaptive detail enhancement and directional anti-aliasing. It works in the preview and fullscreen. The anti-aliasing is built in, so you can leave fullscreen edge smoothing off. Start with **Auto** and **High**. With input pre-scale and the second pass off, Xeno checks for an already enlarged console image. Auto can process above display size, for example at 1440p for a 720p source on a 1080p monitor. Select a fixed resolution to limit GPU work. Reduce **AI effect strength** if textures look too strong. The filter cannot recover missing game data and does not change recordings.
+
+High bitrate, Streaming, Deblur and Denoise require the optional NVIDIA Video Effects runtime. Standard and Game SR use the RTX Video files available through **GPU setup**. Xeno continues to display the source while the model loads. Check the preview status for the actual processing size or a fallback.
 
 Start with **Auto** or **1440p** and leave **RTX input pre-scale** off to preserve source detail. Fixed targets range from 720p through 8K. Xeno keeps the aspect ratio and fits the processed result to the window. Higher targets can reduce frame rate or exceed GPU limits. To lighten the input workload, choose a smaller input size or 50–90% of the source dimensions. Deblur and Denoise always use the source resolution.
 

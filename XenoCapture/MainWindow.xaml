@@ -512,7 +512,12 @@
                       <ComboBoxItem Content="Streaming · Compressed video"/>
                       <ComboBoxItem Content="Deblur · Native resolution"/>
                       <ComboBoxItem Content="Denoise · Native resolution"/>
+                      <ComboBoxItem Content="Game SR · Experimental"
+                                    ToolTip="Reconstruct soft game images with RTX Video, adaptive detail and directional anti-aliasing. Auto can use extra GPU time."/>
                     </ComboBox>
+                    <TextBlock x:Name="GameSrHint" Visibility="Collapsed" TextWrapping="Wrap" FontSize="11"
+                               Foreground="{DynamicResource Muted}" Margin="0,0,0,9"
+                               Text="For low-resolution games. Includes anti-aliasing and detail recovery. Auto can render above display size. Adjust AI effect strength to taste."/>
                     <TextBlock x:Name="AiResolutionLabel" Text="AI output resolution" Style="{StaticResource Label}"/>
                     <ComboBox x:Name="AiVideoResolution" SelectedIndex="0" SelectionChanged="AiVideoChanged" AutomationProperties.Name="AI output resolution">
                       <ComboBoxItem Content="Auto · Fit preview"/><ComboBoxItem Content="720p · HD"/>

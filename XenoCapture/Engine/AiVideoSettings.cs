@@ -1,6 +1,6 @@
 using System;
 namespace XenoCapture.Engine;
-internal enum VideoModel { Standard, HighBitrate, Streaming, Deblur, Denoise }
+internal enum VideoModel { Standard, HighBitrate, Streaming, Deblur, Denoise, Game }
 
 internal sealed record AiVideoSettings(bool Enabled = false, int OutputHeight = 0, int Quality = 3,
     VideoModel Model = VideoModel.Standard, int Prescale = 0, int SecondHeight = 0, int SecondQuality = 2,
@@ -27,7 +27,7 @@ internal sealed record AiVideoSettings(bool Enabled = false, int OutputHeight = 
     internal static AiVideoSettings Validate(AiVideoSettings value)
     {
         int quality = value.Quality is >= 1 and <= 4 ? value.Quality : 3;
-        var model = value.Model is >= VideoModel.Standard and <= VideoModel.Denoise ? value.Model : VideoModel.Standard;
+        var model = value.Model is >= VideoModel.Standard and <= VideoModel.Game ? value.Model : VideoModel.Standard;
         if (model == VideoModel.Streaming) quality = quality <= 2 ? 2 : 4;
         int height = Array.IndexOf(Heights, value.OutputHeight) >= 0 ? value.OutputHeight : 0;
         int prescale = ValidPrescale(value.Prescale);
@@ -40,7 +40,8 @@ internal sealed record AiVideoSettings(bool Enabled = false, int OutputHeight = 
     }
 #endif
     internal bool DoubleSr => SecondHeight > 0 && !NativeOnly;
-    internal bool SmartActive => Enabled && Smart && Model == VideoModel.Standard && !DoubleSr;
+    internal bool SmartActive => Enabled && !DoubleSr &&
+        (Model == VideoModel.Standard && Smart || Model == VideoModel.Game && Prescale == 0);
     internal uint SecondLevel => (uint)((SecondStreaming ? 19 : 15) + SecondQuality);
     internal bool NativeOnly => Model is VideoModel.Deblur or VideoModel.Denoise;
     internal uint Level => (uint)(Model switch
@@ -55,6 +56,14 @@ internal sealed record AiVideoSettings(bool Enabled = false, int OutputHeight = 
     internal (int Width,int Height) Target(int sw,int sh,double viewportWidth,double viewportHeight)
     {
         if (NativeOnly) return (sw, sh);
+        // Give soft, native-size feeds a real reconstruction pass even when
+        // their capture size already fills the display. Manual targets win.
+        if (Model == VideoModel.Game && OutputHeight == 0 && !DoubleSr)
+        {
+            double scale = Math.Min(2, Math.Min(2560.0 / sw, 1440.0 / sh));
+            viewportWidth = Math.Max(viewportWidth, sw * scale);
+            viewportHeight = Math.Max(viewportHeight, sh * scale);
+        }
         return Fit(sw, sh, OutputHeight, viewportWidth, viewportHeight);
     }
     internal static (int Width, int Height) Fit(int sw, int sh, int height, double viewportWidth = 0, double viewportHeight = 0)

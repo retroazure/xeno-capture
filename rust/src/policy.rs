@@ -199,7 +199,7 @@ extern "system" fn xeno_ai(settings: &mut [i32; 7]) {
     *settings = [
         if HEIGHTS.contains(&height) { height } else { 0 },
         level(quality, 3, model == 2),
-        bounded(model, 4, 0),
+        bounded(model, 5, 0),
         xeno_prescale(prescale),
         if HEIGHTS[3..].contains(&second) {
             second

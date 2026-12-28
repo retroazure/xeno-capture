@@ -239,6 +239,7 @@ internal static class UpscalingDiagnostics
     static void CheckSmartPreview(string folder)
     {
         using var apartment = new Apartment();
+        CheckGameSr(folder);
         using var renderer = new D3DPreview(0, 1280, 720) { DisableFrameBudgetForDiagnostics = true };
         var sizes = new List<object>();
         foreach (var (source, output) in new[] { (540,720), (720,1080), (900,1080), (1080,1440),
@@ -318,6 +319,53 @@ internal static class UpscalingDiagnostics
         Require(improved > 0 && !locked.AsSpan().SequenceEqual(first.Bytes.AsSpan(0, first.Length)),
             "HUD detection did not isolate text from the moving picture.");
         File.WriteAllText(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(new { result = "PASS", sizes, improved }));
+    }
+
+    static void CheckGameSr(string folder)
+    {
+        var game = new AiVideoSettings(true, Model: VideoModel.Game);
+        Require(game.Target(1280, 720, 1280, 720) == (2560, 1440) &&
+            (game with { OutputHeight = 1080 }).Target(1280, 720, 2560, 1440) == (1920, 1080),
+            "Game SR ignored Auto sizing or the manual resolution.");
+        using var frame = new Packet(640 * 360 * 4, false, 640, 360);
+        for (int y = 0; y < 360; y++)
+        for (int x = 0; x < 640; x++)
+        {
+            // Low-contrast texture on the left, stair-stepped silhouette on the right.
+            byte luma = x < 320 ? (byte)(128 + 16 * Math.Sin(x * .82)) : y > x / 2 - 60 ? (byte)210 : (byte)38;
+            int i = (y * 640 + x) * 4;
+            frame.Bytes.AsSpan(i, 3).Fill(luma);
+            frame.Bytes[i + 3] = 255;
+        }
+        using var gpu = new D3DPreview(0, 1280, 720) { AiVideo = game with { Model = VideoModel.Standard } };
+        gpu.Draw(frame, .25);
+        Require(gpu.AiVideoActive, gpu.AiVideoFallbackReason ?? "RTX Video unavailable.");
+        var standard = gpu.Readback();
+        gpu.AiVideo = game;
+        gpu.Draw(frame, .25);
+        Require(gpu.AiVideoActive && gpu.AiVideoOutputHeight == 720 && gpu.VsrEvaluations > 0 &&
+            gpu.AiVideoStatus.Contains("Game SR"), "Game SR failed to activate.");
+        var result = gpu.Readback();
+        int before = 0, after = 0, stepsBefore = 0, stepsAfter = 0;
+        for (int x = 64; x < 560; x++)
+        {
+            int i = (300 * 1280 + x) * 4;
+            before += Math.Abs(standard[i] - standard[i - 4]);
+            after += Math.Abs(result[i] - result[i - 4]);
+            int column = x + 640;
+            for (int y = column / 2 - 124; y <= column / 2 - 114; y++)
+            {
+                int j = (y * 1280 + column) * 4;
+                // A clean 1:2 diagonal is invariant two pixels across and one down.
+                int along = j + (1280 + 2) * 4;
+                stepsBefore += Math.Abs(standard[j] - standard[along]);
+                stepsAfter += Math.Abs(result[j] - result[along]);
+            }
+        }
+        File.WriteAllText(Path.Combine(folder, "game-sr.json"), JsonSerializer.Serialize(new
+            { before, after, stepsBefore, stepsAfter, gpu.AiVideoStatus, gpu.VsrEvaluations }));
+        Require(after > before && stepsAfter < stepsBefore,
+            "Game SR did not lift texture contrast and smooth the staircase.");
     }
 
     static Packet EnlargedNoise(int height, int target)

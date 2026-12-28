@@ -304,7 +304,8 @@ public partial class MainWindow
         var settings=SelectedAiVideo;
         if (SmartSr != null) SmartSr.Visibility = settings.Model == VideoModel.Standard && !settings.DoubleSr
             ? Visibility.Visible : Visibility.Collapsed;
-        if (AiPrescale != null) AiPrescale.IsEnabled = !settings.SmartActive;
+        if (GameSrHint != null) GameSrHint.Visibility = settings.Model == VideoModel.Game ? Visibility.Visible : Visibility.Collapsed;
+        if (AiPrescale != null) AiPrescale.IsEnabled = settings.Model == VideoModel.Game || !settings.SmartActive;
         if (SecondPassOptions != null) SecondPassOptions.Visibility = settings.NativeOnly ? Visibility.Collapsed : Visibility.Visible;
         if (SecondModel != null) SecondModel.Visibility = settings.DoubleSr ? Visibility.Visible : Visibility.Collapsed;
         if (AiVideoQuality != null && StreamingQuality != null)

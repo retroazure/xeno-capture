@@ -524,12 +524,13 @@ internal sealed unsafe partial class D3DPreview : IDisposable
             parameters = parameters with { NativeScaleOrSourceMix = Math.Clamp(1 - EffectStrength, 0, 1) };
         }
         var areas = RestoreAreas & (FrameRepair.FixedAreas | FrameRepair.Text);
-        if (areas != FrameRepair.None)
+        bool gameSr = AiVideoActive && ai.Model == VideoModel.Game;
+        if (areas != FrameRepair.None || gameSr)
         {
             uint format = (source.Layout == PixelLayout.Nv12 ? 1u : 0u) |
                 (source.FullRange ? 2u : 0u) | (source.Bt601 ? 4u : 0u) | (hudAfter != null ? 8u : 0u);
             parameters = parameters with { SourceWidth = source.Width, SourceHeight = source.Height,
-                Areas = areas, SourceFormat = format };
+                Areas = areas, SourceFormat = gameSr ? format | GameSrFlag : format };
         }
         var output = new PreparedOutput(display, displayChroma, parameters, source.Width, source.Height,
             rtxRendered || DiagnosticAiResampling, usePreviewFilters,
@@ -551,6 +552,8 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         if (fullscreenMotionOutput is not { } output) return;
         DrawPrepared(output, FittedViewport(output.SourceWidth, output.SourceHeight, dock), docking: dock.HasValue);
     }
+
+    const uint GameSrFlag = 16; // Matches GameSr in Preview.hlsl.
 
     void DrawPrepared(PreparedOutput output, Viewport viewport, bool docking = false, Com? pixelOverride = null, bool warp = false)
     {
@@ -611,7 +614,8 @@ internal sealed unsafe partial class D3DPreview : IDisposable
                 NativeScaleOrSourceMix = Math.Min(viewport.Width / parameters.Width, viewport.Height / parameters.Height)
             };
         }
-        bool aiFilters = output.AiResampling && (parameters.EdgeStepX > 0 || parameters.Sharpness > .001f || parameters.NativeScaleOrSourceMix > 0);
+        bool aiFilters = output.AiResampling && (parameters.EdgeStepX > 0 || parameters.Sharpness > .001f ||
+            parameters.NativeScaleOrSourceMix > 0 || (parameters.SourceFormat & GameSrFlag) != 0);
         bool useAiShader = parameters.AiFootprintX > 0 || aiFilters;
         if (output.Raw != null)
         {

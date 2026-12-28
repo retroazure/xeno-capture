@@ -208,6 +208,14 @@ public partial class MainWindow
             main.SettingsScroll.ScrollToHome();
             main.UpdateLayout();
             Require(originalSettings == main.DiagnosticSettingsJson, "Expanding controls changed playback settings.");
+            main.AiModel.SelectedIndex = (int)VideoModel.Game;
+            main.AiVideoToggle.IsChecked = true;
+            string gameSettings = main.DiagnosticSettingsJson;
+            main.DiagnosticApplySettingsJson(originalSettings);
+            main.DiagnosticApplySettingsJson(gameSettings);
+            Require(main.DiagnosticAiVideo is { Model: VideoModel.Game, SmartActive: true } &&
+                main.GameSrHint.Visibility == Visibility.Visible, "Game SR did not survive the settings round trip.");
+            main.DiagnosticApplySettingsJson(originalSettings);
             main.PreviewFrameGeneration.SelectedIndex = 1;
             main.FrameWarpToggle.IsChecked = true;
             main.DuplicateFrames.SelectedIndex = (int)DuplicateMode.HalfRate;
@@ -524,12 +532,27 @@ public partial class MainWindow
                     bool sameDisplay = screen.Bounds.Contains(target);
                     var restore = main.RestoreBounds;
                     var video = player.Handle;
-                    await main.DiagnosticFullscreenOnDisplay(screen.Bounds);
-                    await Task.Delay(500);
+                    var entryFrames = new System.Collections.Concurrent.ConcurrentQueue<long>();
+                    void ObserveEntry(PresentedFrame frame)
+                    {
+                        if (player.IsFullscreen) entryFrames.Enqueue(Clock.Now);
+                    }
+                    player.FramePresented += ObserveEntry;
+                    try
+                    {
+                        await main.DiagnosticFullscreenOnDisplay(screen.Bounds);
+                        await Task.Delay(500);
+                    }
+                    finally { player.FramePresented -= ObserveEntry; }
+                    var times = entryFrames.ToArray();
+                    Require(times.Length > 1, "The fullscreen entry did not present video.");
+                    var entryGaps = times.TakeWhile(t => t - times[0] < UI.FullscreenMotion.Duration)
+                        .Zip(times.Skip(1), (a, b) => (b - a) / 10000.0).Order().ToArray();
                     var surface = UI.FullscreenWindowPop.WindowBounds(video);
                     Require(surface == screen.Bounds, $"Expected full {screen.Bounds} for {state}, got {surface}.");
                     var motion = main.fullscreen!.Motion!;
-                    Require(!motion.RegionActive && motion.RegionUpdates > 3, $"The {state} entry did not animate and settle.");
+                    Require(!motion.RegionActive && motion.RegionUpdates > 3,
+                        $"{state} entry on {screen.DeviceName} did not settle. {times.Length} frames, {motion.RegionUpdates} clips, active={motion.RegionActive}, scale={motion.Expansion?.PresentedScale}.");
                     if (state == WindowState.Maximized)
                     {
                         Require(motion.Expansion is { PresentedScale: 1 } && motion.FirstEntryBounds is { } initial &&
@@ -573,6 +596,8 @@ public partial class MainWindow
                     {
                         state = state.ToString(), sameDisplay,
                         preview = target.ToString(), entry = motion.FirstEntryBounds?.ToString(), windowMoves = motion.DockWindowMoves,
+                        entryPresents = entryGaps.Length, entryRegionUpdates = previousUpdates,
+                        entryP95Ms = entryGaps[(int)Math.Ceiling(.95 * entryGaps.Length) - 1], entryMaxMs = entryGaps[^1],
                         screen.Bounds.Width, screen.Bounds.Height, hz = DisplayTiming.RefreshRateForDevice(screen.DeviceName),
                         presents = samples.Count, distinctFrames, durationMs = gaps.Sum(),
                         regionUpdates = motion.RegionUpdates - previousUpdates,

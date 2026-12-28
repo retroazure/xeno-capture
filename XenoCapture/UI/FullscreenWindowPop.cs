@@ -39,6 +39,7 @@ internal sealed class FullscreenExpansion(Rectangle source, Rectangle preview)
 {
     static readonly float initialScale = FullscreenMotion.Scale(0);
     internal volatile float PresentedScale;
+    internal volatile Action? NotifyFrame;
 
     internal Rectangle Clip(int width, int height, float scale)
     {
@@ -125,13 +126,14 @@ internal sealed class FullscreenWindowPop
     readonly nint hwnd;
     readonly Direct3DHost host;
     readonly Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
-    readonly Action applyQueuedDockFrame;
-    int dockFrameQueued;
+    readonly Action applyQueuedMotionFrame;
+    int motionFrameQueued;
     readonly long openedAt = Clock.Now;
     (int Left, int Top, int Right, int Bottom, int Diameter) previous;
     bool rendering;
     FullscreenDockMotion? docking;
     long appliedSample;
+    float appliedEntryScale;
     Rectangle dockWindow;
     internal int DockWindowMoves { get; private set; }
     internal Rectangle? LandingBounds { get; private set; }
@@ -147,7 +149,8 @@ internal sealed class FullscreenWindowPop
         this.hwnd = hwnd;
         this.host = host;
         Expansion = expansion;
-        applyQueuedDockFrame = ApplyQueuedDockFrame;
+        applyQueuedMotionFrame = ApplyQueuedMotionFrame;
+        if (expansion != null) expansion.NotifyFrame = QueueMotionFrame;
         if (animateEntry)
         {
             Apply(0);
@@ -175,7 +178,7 @@ internal sealed class FullscreenWindowPop
             : window;
         if (start.Width < 2 || start.Height < 2) return false;
 
-        var motion = new FullscreenDockMotion(window, start, target, RegionActive ? previous.Diameter : 0, QueueDockFrame);
+        var motion = new FullscreenDockMotion(window, start, target, RegionActive ? previous.Diameter : 0, QueueMotionFrame);
         dockWindow = window;
         var first = motion.Sample(0);
         if (first.Window != window && !ApplyDockSample(first.Window, first.Clip, first.Diameter)) return false;
@@ -188,18 +191,18 @@ internal sealed class FullscreenWindowPop
         return motion.Landed;
     }
 
-    void QueueDockFrame()
+    void QueueMotionFrame()
     {
         // Apply the latest accepted video pose without waiting for another WPF
         // composition tick. A busy dispatcher only needs the newest pose.
-        if (Interlocked.Exchange(ref dockFrameQueued, 1) == 0)
-            dispatcher.BeginInvoke(DispatcherPriority.Render, applyQueuedDockFrame);
+        if (Interlocked.Exchange(ref motionFrameQueued, 1) == 0)
+            dispatcher.BeginInvoke(DispatcherPriority.Render, applyQueuedMotionFrame);
     }
 
-    void ApplyQueuedDockFrame()
+    void ApplyQueuedMotionFrame()
     {
-        Volatile.Write(ref dockFrameQueued, 0);
-        if (rendering && docking is { } motion) ApplyLatestDockFrame(motion);
+        Volatile.Write(ref motionFrameQueued, 0);
+        if (rendering) RenderFrame();
     }
 
     void ApplyLatestDockFrame(FullscreenDockMotion motion)
@@ -220,7 +223,9 @@ internal sealed class FullscreenWindowPop
         }
     }
 
-    void Render(object? sender, EventArgs e)
+    void Render(object? sender, EventArgs e) => RenderFrame();
+
+    void RenderFrame()
     {
         if (docking is { } motion)
         {
@@ -235,7 +240,7 @@ internal sealed class FullscreenWindowPop
         if (start == 0 && now - openedAt >= 3_000_000)
             start = host.StartFullscreenEntry(now);
         long elapsed = start == 0 ? 0 : now - start;
-        if (elapsed >= FullscreenMotion.Duration) Stop(clear: true);
+        if (elapsed >= FullscreenMotion.Duration || Expansion?.PresentedScale == 1) Stop(clear: true);
         else Apply(elapsed);
     }
 
@@ -253,12 +258,13 @@ internal sealed class FullscreenWindowPop
 
     void Apply(long elapsed)
     {
+        float scale = Expansion?.PresentedScale ?? 0;
+        if (scale > 0 && scale == appliedEntryScale) return;
         if (!GetWindowRect(hwnd, out var bounds)) return;
         int width = bounds.Right - bounds.Left, height = bounds.Bottom - bounds.Top;
         if (width < 2 || height < 2) return;
         // Follow the last accepted video draw instead of revealing pixels
         // ahead of the renderer. Keep the existing clock for cold startup.
-        float scale = Expansion?.PresentedScale ?? 0;
         if (scale == 0) scale = FullscreenMotion.Scale(elapsed);
         Rectangle clip;
         if (Expansion != null) clip = Expansion.Clip(width, height, scale);
@@ -270,8 +276,9 @@ internal sealed class FullscreenWindowPop
         }
         double remaining = 1 - Math.Clamp(elapsed / (double)FullscreenMotion.Duration, 0, 1);
         int diameter = Math.Max(2, (int)Math.Round(Math.Clamp(height * .085, 26, 96) * remaining));
-        if (ApplyRegion(clip, diameter) && FirstEntryBounds == null)
-            FirstEntryBounds = new Rectangle(bounds.Left + clip.Left, bounds.Top + clip.Top, clip.Width, clip.Height);
+        if (!ApplyRegion(clip, diameter)) return;
+        appliedEntryScale = scale;
+        FirstEntryBounds ??= new Rectangle(bounds.Left + clip.Left, bounds.Top + clip.Top, clip.Width, clip.Height);
     }
 
     bool ApplyRegion(Rectangle clip, int diameter)
@@ -284,7 +291,8 @@ internal sealed class FullscreenWindowPop
         if (region == 0) return false;
         // The accepted DXGI frame already paints the visible pixels. Asking
         // USER32 to repaint the frame as well causes a flash on each crop.
-        if (SetWindowRgn(hwnd, region, docking == null) == 0)
+        bool redraw = docking == null && (Expansion == null || !RegionActive);
+        if (SetWindowRgn(hwnd, region, redraw) == 0)
         {
             DeleteObject(region);
             return false;
@@ -298,6 +306,7 @@ internal sealed class FullscreenWindowPop
 
     internal void Stop(bool clear, bool redraw = true)
     {
+        if (Expansion != null) Expansion.NotifyFrame = null;
         if (rendering) { CompositionTarget.Rendering -= Render; rendering = false; }
         if (clear && RegionActive && SetWindowRgn(hwnd, 0, redraw) != 0)
         {

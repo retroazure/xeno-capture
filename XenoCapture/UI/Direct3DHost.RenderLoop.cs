@@ -137,6 +137,9 @@ internal sealed partial class Direct3DHost
                     RenderFullscreenExit(docking);
                     continue;
                 }
+                // Captures wake the timer, but should not restart the animation
+                // clock. The next display slot uses the freshest available image.
+                if (entryAnimating && host.fullscreenExpansion != null && WaitForMotionRedraw()) continue;
                 if (!EnsureRenderer(requested, capture)) continue;
 
                 if (host.retryVfx)
@@ -196,6 +199,7 @@ internal sealed partial class Direct3DHost
                 if (enabled && host.animateNextEntry)
                 {
                     entryAnimating = true;
+                    motionRedrawAt = 0;
                     host.animateNextEntry = false;
                 }
                 var frame = host.latest;
@@ -450,9 +454,21 @@ internal sealed partial class Direct3DHost
             if (entryAnimating)
             {
                 host.StartFullscreenEntry(lastPresentedAt);
-                if (!docking && host.fullscreenExpansion is { } expansion)
+                if (host.fullscreenExpansion is { } expansion)
+                {
+                    if (motionRedrawAt == 0)
+                    {
+                        UpdateRefreshRate();
+                        motionRedrawAt = lastPresentedAt;
+                    }
+                    long interval = MotionInterval(refreshHz);
+                    motionRedrawAt += interval;
+                    // Skip missed slots without adding a full extra wait after a slow GPU draw.
+                    if (motionRedrawAt < lastPresentedAt) motionRedrawAt = lastPresentedAt;
                     expansion.PresentedScale = Renderer.PresentationScale;
-                motionRedrawAt = lastPresentedAt + EntryRedrawInterval;
+                    expansion.NotifyFrame?.Invoke();
+                }
+                else motionRedrawAt = lastPresentedAt + EntryRedrawInterval;
                 entryAnimating = Renderer.PresentationScale < 1;
             }
             if (frame.Kind is PresentationKind.Interpolated or PresentationKind.Predicted)
@@ -510,6 +526,9 @@ internal sealed partial class Direct3DHost
         bool IsCurrentMode(FrameGenerationMode requested) =>
             host.FrameGeneration == requested && host.Duplicates == duplicates;
 
+        static long MotionInterval(double rate) =>
+            rate > 1 ? (long)Math.Round(10_000_000 / Math.Clamp(rate, 30, 240)) : EntryRedrawInterval;
+
         void RenderFullscreenExit(FullscreenDockMotion docking)
         {
             long presentedAt = docking.PresentedAt;
@@ -531,8 +550,7 @@ internal sealed partial class Direct3DHost
             if (presentedAt == 0)
             {
                 entryAnimating = false;
-                double rate = DisplayTiming.RefreshRate(window);
-                dockInterval = rate > 1 ? (long)Math.Round(10_000_000 / Math.Clamp(rate, 30, 240)) : EntryRedrawInterval;
+                dockInterval = MotionInterval(DisplayTiming.RefreshRate(window));
                 // Docking uses physical pixels. Size once from the canvas and
                 // ignore intermediate WPF layout or DPI changes while it moves.
                 Renderer.Resize(docking.CanvasSize.Width, docking.CanvasSize.Height);
