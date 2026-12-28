@@ -15,6 +15,9 @@ internal static class FullscreenMotion
 
     internal static float Scale(long elapsed)
     {
+#if XENO_RUST
+        return RustCore.xeno_scale(elapsed);
+#else
         double progress = Math.Clamp(elapsed / (double)Duration, 0, 1);
         if (progress < .68)
         {
@@ -24,6 +27,7 @@ internal static class FullscreenMotion
         if (progress < .84)
             return (float)(.994 - .019 * Smooth((progress - .68) / .16));
         return (float)(.975 + .025 * Smooth((progress - .84) / .16));
+#endif
     }
 
     internal static double Smooth(double progress) => progress * progress * (3 - 2 * progress);
@@ -44,12 +48,16 @@ internal sealed class FullscreenDockMotion(Rectangle window, Rectangle start, Re
     // duration. Limit the extra time well inside the exit timeout.
     internal long NextPose(long now, long interval)
     {
+#if XENO_RUST
+        return RustCore.xeno_next_pose(now, interval, PresentedAt, ref pausedTicks);
+#else
         long previous = PresentedAt;
         if (previous == 0) return now;
         long maxStep = Math.Max(90_000, interval * 3 / 2);
         long late = now - pausedTicks - previous - maxStep;
         if (late > 0) pausedTicks = Math.Min(600_000, pausedTicks + late);
         return now - pausedTicks;
+#endif
     }
 
     internal void Presented(long sampleTime)
@@ -63,6 +71,10 @@ internal sealed class FullscreenDockMotion(Rectangle window, Rectangle start, Re
     internal (Rectangle Window, Rectangle Clip, int Diameter, bool Complete) Sample(long now)
     {
         long started = Volatile.Read(ref startedAt);
+#if XENO_RUST
+        var pose = RustCore.xeno_dock(window, start, target, startDiameter, fixedWindow ? 1 : 0, started == 0 ? 0 : now - started);
+        return (pose.Window, pose.Clip, pose.Diameter, pose.Complete != 0);
+#else
         double progress = started == 0 ? 0 : Math.Clamp((now - started) / (double)FullscreenMotion.Duration, 0, 1);
         // A quick glide that brakes before the preview. Compress by 1.6%
         // around its center, then settle without overshooting its edges.
@@ -84,6 +96,7 @@ internal sealed class FullscreenDockMotion(Rectangle window, Rectangle start, Re
         double round = Math.Sin(Math.PI * progress);
         int diameter = (int)Math.Round(startDiameter * (1 - eased) + 64 * round * round);
         return (outer, clip, diameter, progress >= 1);
+#endif
     }
 }
 

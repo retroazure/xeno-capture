@@ -11,11 +11,17 @@ internal enum FrameGenerationMode
     Predictive60, Predictive120, Predictive180, RecoverGaps,
     Adaptive5x = 8, Adaptive6x, Adaptive7x, Adaptive8x, Auto, Smooth2x, Rife2x, Rife3x,
     Dlss2x, Dlss3x, Dlss4x, Dlss6x,
-    Vfg2x, Vfg3x, Vfg4x, Vfg5x, Vfg6x, Vfg7x, Vfg8x, VfgSmooth2x, VfgAuto
+    Vfg2x, Vfg3x, Vfg4x, Vfg5x, Vfg6x, Vfg7x, Vfg8x, VfgSmooth2x, VfgAuto,
+    FrameWarp
 }
 internal enum PresentationKind { Source, Interpolated, Repeated, Predicted }
-internal enum FrameSlotWait { Ready, Interrupted, TimedOut }
-internal readonly record struct PresentedFrame(long Time, long Duration, PresentationKind Kind = PresentationKind.Source);
+internal enum FrameSlotWait { Ready, Interrupted, TimedOut, NonblockingProbe }
+internal readonly record struct PresentedFrame(long Time, long Duration, PresentationKind Kind = PresentationKind.Source)
+{
+    internal bool Warped { get; init; }
+    internal bool FromVfg { get; init; }
+}
+#if !XENO_RUST
 internal readonly record struct SourceFramePacing(long Time, long Duration, long Arrival, uint? PresentCount = null)
 {
     internal static bool HasRefreshHeadroom(double refreshHz, long period) =>
@@ -161,6 +167,7 @@ internal struct FullscreenSourceCadence
     }
 }
 
+#endif
 internal static class FrameGenerationPolicy
 {
     internal const int MaximumMultiplier = 8;
@@ -173,14 +180,21 @@ internal static class FrameGenerationPolicy
         FrameGenerationMode.Dlss2x, FrameGenerationMode.Dlss3x, FrameGenerationMode.Dlss4x, FrameGenerationMode.Dlss6x,
         FrameGenerationMode.Vfg2x, FrameGenerationMode.Vfg3x, FrameGenerationMode.Vfg4x,
         FrameGenerationMode.Vfg5x, FrameGenerationMode.Vfg6x, FrameGenerationMode.Vfg7x,
-        FrameGenerationMode.Vfg8x, FrameGenerationMode.VfgSmooth2x, FrameGenerationMode.VfgAuto
+        FrameGenerationMode.Vfg8x, FrameGenerationMode.VfgSmooth2x, FrameGenerationMode.VfgAuto,
+        FrameGenerationMode.FrameWarp
     ];
+#if XENO_RUST
+    internal static int SelectionIndex(FrameGenerationMode mode) => RustCore.xeno_index(mode);
+    internal static FrameGenerationMode FromSelection(int index) => RustCore.xeno_mode(index);
+    internal static int Multiplier(FrameGenerationMode mode) => RustCore.xeno_multiplier(mode);
+#else
     internal static int SelectionIndex(FrameGenerationMode mode) => Math.Max(0, Choices.IndexOf(mode));
     internal static FrameGenerationMode FromSelection(int index) =>
         (uint)index < Choices.Length ? Choices[index] : FrameGenerationMode.Off;
 
     internal static int Multiplier(FrameGenerationMode mode) => mode switch
     {
+        FrameGenerationMode.FrameWarp => 1,
         FrameGenerationMode.Auto or FrameGenerationMode.Smooth2x or FrameGenerationMode.Rife2x or FrameGenerationMode.Dlss2x => 2,
         FrameGenerationMode.Rife3x or FrameGenerationMode.Dlss3x => 3,
         FrameGenerationMode.Dlss4x => 4,
@@ -189,12 +203,16 @@ internal static class FrameGenerationPolicy
         FrameGenerationMode.VfgSmooth2x or FrameGenerationMode.VfgAuto => 2,
         _ => SelectionIndex(mode) + 1
     };
+#endif
     internal static bool UsesVfg(FrameGenerationMode mode) => mode is >= FrameGenerationMode.Vfg2x and <= FrameGenerationMode.VfgAuto;
     internal static bool IsSmooth(FrameGenerationMode mode) => mode is FrameGenerationMode.Smooth2x or FrameGenerationMode.VfgSmooth2x;
     internal static bool UsesDlss(FrameGenerationMode mode) => mode is >= FrameGenerationMode.Dlss2x and <= FrameGenerationMode.Dlss6x;
 
     internal static int FitDisplay(long period, double refreshHz, int ceiling = MaximumMultiplier)
     {
+#if XENO_RUST
+        return RustCore.xeno_fit_display(period, refreshHz, ceiling);
+#else
         double slots = period * refreshHz / 10_000_000;
         int best = 1;
         for (int factor = ceiling; factor >= 2; --factor)
@@ -206,6 +224,7 @@ internal static class FrameGenerationPolicy
             if (Math.Abs(refreshes - Math.Round(refreshes)) <= .015) return factor;
         }
         return best;
+#endif
     }
 
     internal static bool PromoteSmoothPair(long capturePeriod, long contentPeriod, long span) =>
@@ -214,6 +233,7 @@ internal static class FrameGenerationPolicy
     internal static int PredictiveTarget(FrameGenerationMode mode) => mode switch
     { FrameGenerationMode.Predictive60 => 60, FrameGenerationMode.Predictive120 => 120, FrameGenerationMode.Predictive180 => 180, _ => 0 };
     internal static string WaitingStatus(FrameGenerationMode mode) => mode == FrameGenerationMode.Off ? "Off"
+        : mode == FrameGenerationMode.FrameWarp ? "Frame Warp · estimates camera motion from recent video without waiting for the next frame"
         : PredictiveTarget(mode) > 0 || mode == FrameGenerationMode.RecoverGaps
             ? "Waiting for video · no frame buffering" : "Waiting for video · adds one frame of delay";
     internal static long GapRecoveryGrace(long period) => Math.Min(15_000, period / 8);
@@ -225,22 +245,33 @@ internal static class FrameGenerationPolicy
         return contentPeriod >= interval + interval / 4 ? interval : 0;
     }
     internal static bool CanGenerate(long period, double refreshHz, int width, int height, int multiplier) =>
+#if XENO_RUST
+        RustCore.xeno_can_generate(period, refreshHz, width, height, multiplier) != 0;
+#else
         multiplier is >= 2 and <= MaximumMultiplier && period >= 80_000 && period <= 700_000 && refreshHz > 1 && 10_000_000.0 * multiplier / period <= refreshHz + Math.Max(1.1, refreshHz * .01) && width > 0 && height > 0 && (long)width * height <= 1920L * 1080;
+#endif
     internal static bool Is60Hz(long period) => period is >= 160_000 and <= 175_000;
     internal static long Content30Period(long period) => Is60Hz(period) ? period * 2 : period;
     internal static bool IsHalfRateIntermediate(long time, long previous, long duration) =>
         Is60Hz(duration) && time > previous && time - previous < duration * 3 / 2;
     internal static long CadenceLead(long period, int multiplier, double analysisMs)
     {
+#if XENO_RUST
+        return RustCore.xeno_lead(period, multiplier, analysisMs);
+#else
         // Leave room for the measured work and a small wake-up margin. Bound
         // the delay even when GPU initialization was unusually expensive.
         long maximum = Math.Clamp(period / (2 * multiplier), 10_000, 40_000);
         return (long)Math.Clamp(analysisMs * 10_000 + 2_500, 10_000, maximum);
+#endif
     }
 
 
     internal static int HighRateFallbackMultiplier(long period, double refreshHz, bool synchronizedFullscreen)
     {
+#if XENO_RUST
+        return RustCore.xeno_fallback(period, refreshHz, synchronizedFullscreen ? 1 : 0);
+#else
         if (!synchronizedFullscreen) return 3;
         double refreshesPerCapture = period * refreshHz / 10_000_000;
         bool Even(int multiplier)
@@ -251,6 +282,7 @@ internal static class FrameGenerationPolicy
 
         // For example, 120 FPS fills two refreshes per frame on a fixed 240 Hz display.
         return Even(2) && !Even(3) ? 2 : 3;
+#endif
     }
 
     internal static long GameCadenceCorrection(long desired, long due, long period)
@@ -265,12 +297,17 @@ internal static class FrameGenerationPolicy
     internal static long PhaseExpiry(long due, long interval) => due + interval * 9 / 10 + 1;
     internal static int MissedPhases(long now, long due, long period, int multiplier)
     {
+#if XENO_RUST
+        return RustCore.xeno_missed(now, due, period, multiplier);
+#else
         long interval = period / multiplier;
         long late = now - due;
         return now < PhaseExpiry(due, interval) ? 0 : (int)Math.Min(multiplier, (late + interval / 10) / interval);
+#endif
     }
 }
 
+#if !XENO_RUST
 // Count overwritten pending captures, not duplicate filtering, clock jitter,
 // HDMI gaps or a deliberately low game frame rate.
 internal struct GenerationDeliveryBudget
@@ -369,3 +406,4 @@ internal static unsafe class DisplayTiming
         return EnumDisplaySettings(new string(info.Device), -1, &mode) && mode.Frequency is > 1 and < 1000 ? mode.Frequency : 0;
     }
 }
+#endif

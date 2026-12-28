@@ -8,9 +8,9 @@ internal sealed partial class Direct3DHost
 {
     sealed partial class RenderLoop
     {
-        readonly record struct PredictionMode(int TargetFps, bool RecoveringGaps)
+        readonly record struct PredictionMode(int TargetFps, bool RecoveringGaps, bool Warp)
         {
-            internal bool Requested => TargetFps > 0 || RecoveringGaps;
+            internal bool Requested => TargetFps > 0 || RecoveringGaps || Warp;
         }
 
         SourceFramePacing sourcePacing;
@@ -46,6 +46,7 @@ internal sealed partial class Direct3DHost
         bool predictionShown;
         bool? predictionReady;
         double predictionDrawMs;
+        long lastWarpAt;
 
         void RenderSource(FrameGenerationMode requested, in CaptureSnapshot capture, PredictionMode prediction,
             bool paceSource, bool steadySource)
@@ -133,12 +134,18 @@ internal sealed partial class Direct3DHost
                     && SourceFramePacing.HasRefreshHeadroom(refreshHz, shown.Duration) ? Renderer.LastPresentCount() : null;
                 sourcePacing = new(shown.Time, shown.Duration, consumedArrival, presentCount);
             }
-            if (predicting) SchedulePrediction(accepted, prediction, predictionInterval, useCaptureCadence ? sourceDue : 0);
+            if (predicting) SchedulePrediction(accepted, prediction, predictionInterval, useCaptureCadence ? sourceDue : 0, shown);
         }
 
-        long GetPredictionInterval(PredictionMode mode, long contentPeriod) => mode.RecoveringGaps
+#if XENO_RUST
+        long GetPredictionInterval(PredictionMode mode, long contentPeriod) => RustCore.xeno_prediction(
+            contentPeriod, refreshHz, mode.TargetFps, mode.RecoveringGaps ? 1 : 0, mode.Warp ? 1 : 0);
+#else
+        long GetPredictionInterval(PredictionMode mode, long contentPeriod) => mode.Warp
+            ? FrameWarpTiming.Interval(contentPeriod, refreshHz) : mode.RecoveringGaps
             ? (SourceFramePacing.HasRefreshHeadroom(refreshHz, contentPeriod) ? contentPeriod : 0)
             : FrameGenerationPolicy.PredictionInterval(mode.TargetFps, refreshHz, contentPeriod);
+#endif
 
         long ConfigureSourcePlayback(FrameGenerationMode requested, in CaptureSnapshot capture,
             PredictionMode mode, out bool predicting)
@@ -178,6 +185,13 @@ internal sealed partial class Direct3DHost
             if ((long)capture.Width * capture.Height > 1920L * 1080) return "Motion prediction supports up to 1080p input · showing source";
             if (refreshHz <= 1) return "Display refresh rate unavailable · showing source";
             if (capture.Duration <= 0) return "Waiting for source timing";
+            if (mode.Warp)
+            {
+                if (!predicting) return "Frame Warp · needs a faster display · showing source";
+                if (entryAnimating || Renderer.SourceEffectsPreparing) return "Frame Warp · preparing";
+                return lastWarpAt > 0 && Clock.Now - lastWarpAt < 1_000_000 ? "Frame Warp · predicting motion from video"
+                    : "Frame Warp · showing source until motion is stable";
+            }
             if (!predicting)
                 return mode.RecoveringGaps ? "Gap recovery needs more display refresh headroom" : "Showing source at its native cadence";
             return mode.RecoveringGaps ? "Gap recovery · late captures only · no frame buffering"
@@ -201,7 +215,7 @@ internal sealed partial class Direct3DHost
                 return;
             }
 
-            host.signal.WaitOne();
+            WaitForWork();
             lock (host.gate)
                 if (!host.stopping && host.active && host.latest == null)
                     Interlocked.Increment(ref host.emptyWakeups);
@@ -218,14 +232,15 @@ internal sealed partial class Direct3DHost
                 contentFramePeriod = mode.RecoveringGaps ? source.Duration : GetContentPeriod(source.Duration);
                 interval = GetPredictionInterval(mode, contentFramePeriod);
                 if (predicting && interval > 0 && (long)source.Width * source.Height <= 1920L * 1080
-                    && Renderer.CachePredictionSource(source, contentFramePeriod, allowRepeatSkip && contentFramePeriod > source.Duration * 3 / 2))
+                    && Renderer.CachePredictionSource(source, contentFramePeriod,
+                        allowRepeatSkip && contentFramePeriod > source.Duration * 3 / 2, mode.Warp))
                 {
                     if (Renderer.FrameWasDuplicate)
                     {
                         Interlocked.Increment(ref host.skippedCaptureDuplicates);
                         return false;
                     }
-                    Renderer.RenderCachedFrame(host.Sharpness, host.Upscaler);
+                    Renderer.RenderCachedFrame(host.Sharpness, host.Upscaler, retainForWarp: mode.Warp);
                     return true;
                 }
                 if (Renderer.HasInterpolationFrame) Renderer.ResetInterpolation();
@@ -253,8 +268,32 @@ internal sealed partial class Direct3DHost
             return false;
         }
 
-        void SchedulePrediction(bool accepted, PredictionMode mode, long interval, long sourceDue)
+        void SchedulePrediction(bool accepted, PredictionMode mode, long interval, long sourceDue, Packet shown)
         {
+            predictionDue = 0;
+            if (mode.Warp)
+            {
+                // The actual source has already been submitted. Spend only
+                // the spare display slots before the next expected capture.
+                predictionReady = false;
+                bool enabled = accepted && interval > 0 && !entryAnimating && !Renderer.SourceEffectsPreparing &&
+                    Clock.Now - consumedArrival < FrameWarpTiming.Horizon(contentFramePeriod) &&
+                    CanShowPrediction(FrameGenerationMode.FrameWarp) && Renderer.BeginFrameWarp(shown);
+                Volatile.Write(ref host.frameGenerationActive, enabled);
+                if (!enabled) return;
+                predictionStarted = true;
+                predictionReady = null;
+                predictionArrival = consumedArrival;
+                // The capture slot is the origin. A slow draw must not push
+                // every remaining phase into the next source's refresh.
+                predictionDue = consumedArrival + interval;
+                predictionEnd = consumedArrival + FrameWarpTiming.Horizon(contentFramePeriod);
+                while (predictionDue <= predictionEnd && predictionDue < lastPresentedAt + interval / 3)
+                    predictionDue += interval;
+                // A recurring 32 ms USB gap must not snap the camera back.
+                predictionRestoreAt = consumedArrival + 3 * contentFramePeriod;
+                return;
+            }
             bool hasPair = accepted && Renderer.HasInterpolationPair;
             Volatile.Write(ref host.frameGenerationActive, hasPair);
             if (!hasPair) return;
@@ -324,10 +363,12 @@ internal sealed partial class Direct3DHost
         bool CanShowPrediction(FrameGenerationMode requested)
         {
             lock (host.gate)
-                return !host.stopping && host.active && host.latest == null && IsCurrentMode(requested);
+                return !host.stopping && host.active && host.latest == null && host.fullscreenDock == null && IsCurrentMode(requested);
         }
         bool TryPresentPrediction(FrameGenerationMode requested, long interval, bool recoveringGaps)
         {
+            bool warp = requested == FrameGenerationMode.FrameWarp;
+            if (warp && (!Renderer.CanRedrawFullscreenMotion || interval <= 0)) return false;
             if (predictionDue == 0 || predictionDue > predictionEnd || predictionReady == false)
             {
                 if (!predictionShown) return false;
@@ -335,7 +376,8 @@ internal sealed partial class Direct3DHost
                 if (!WaitForFrameSlot() || !CanShowPrediction(requested)) return true;
                 // If the source stalls, settle on the last real image.
                 PrepareDraw();
-                Renderer.RenderCachedFrame(host.Sharpness, host.Upscaler);
+                if (warp) Renderer.RedrawFullscreenMotion();
+                else Renderer.RenderCachedFrame(host.Sharpness, host.Upscaler);
                 if (CanShowPrediction(requested))
                 {
                     Present(Renderer.CachedFrame with { Kind = PresentationKind.Repeated }, restoreSource: true);
@@ -346,7 +388,9 @@ internal sealed partial class Direct3DHost
 
             if (!CanShowPrediction(requested)) return true;
             long due = predictionDue;
-            long expires = Math.Min(predictionEnd, due + interval / 2);
+            long expires = warp
+                ? Math.Min(predictionArrival + contentFramePeriod - interval / 3, due + interval / 3)
+                : Math.Min(predictionEnd, due + interval / 2);
             long now = Clock.Now;
             if (now > expires) { predictionDue += interval; return true; }
             // Gap recovery leaves the GPU alone during normal source cadence.
@@ -359,7 +403,8 @@ internal sealed partial class Direct3DHost
             }
             if (!recoveringGaps)
             {
-                long lead = Math.Clamp((long)(predictionDrawMs * 10_000) + 2_500, 2_500, Math.Min(15_000, interval / 4));
+                long lead = warp ? interval / 4 :
+                    Math.Clamp((long)(predictionDrawMs * 10_000) + 2_500, 2_500, Math.Min(15_000, interval / 4));
                 if (now < due - lead) { deadline!.WaitUntil(due - lead); return true; }
             }
             // A capture is already late here. Resolve motion and queue the draw
@@ -367,7 +412,8 @@ internal sealed partial class Direct3DHost
             long retryAt = recoveringGaps ? Math.Min(expires, due + 45_000) : due;
             if (predictionReady == null)
             {
-                predictionReady = Renderer.PredictionReady(out bool needsWiderSearch);
+                bool needsWiderSearch = false;
+                predictionReady = warp ? Renderer.FrameWarpReady() : Renderer.PredictionReady(out needsWiderSearch);
                 if (recoveringGaps && needsWiderSearch && !predictionSearchedFastMotion
                     && Clock.Now < retryAt - 10_000 && CanShowPrediction(requested))
                 {
@@ -399,13 +445,18 @@ internal sealed partial class Direct3DHost
             if (Clock.Now > expires || !CanShowPrediction(requested)) return true;
 
             PrepareDraw();
-            if (Clock.Now > expires || !CanShowPrediction(requested)) return true;
-            var frame = Renderer.RenderPrediction(due - predictionArrival, interval, host.Sharpness, host.Upscaler);
+            if (Clock.Now > expires || !CanShowPrediction(requested) || (warp && !Renderer.CanRedrawFullscreenMotion)) return true;
+            var frame = warp
+                ? Renderer.RenderFrameWarp(Math.Max(due, Clock.Now) - predictionArrival, interval, host.Repair)
+                : Renderer.RenderPrediction(due - predictionArrival, interval, host.Sharpness, host.Upscaler);
             predictionDrawMs = Renderer.LastUploadDrawMs;
-            if (recoveringGaps && Clock.Now < due) Renderer.SubmitPendingDraw();
+            if ((recoveringGaps || warp) && Clock.Now < due) Renderer.SubmitPendingDraw();
             while (Clock.Now < due && CanShowPrediction(requested)) deadline!.WaitUntil(due);
-            if (Clock.Now <= expires && CanShowPrediction(requested))
-                predictionShown |= Present(frame);
+            if (Clock.Now <= expires && CanShowPrediction(requested) && Present(frame))
+            {
+                predictionShown = true;
+                if (warp) lastWarpAt = lastPresentedAt;
+            }
             return true;
         }
     }

@@ -5,7 +5,7 @@ namespace XenoCapture.Engine;
 internal sealed unsafe partial class D3DPreview
 {
     static readonly Lazy<byte[]> HardwareFlowCode = new(() => ShaderBytecode("Frame.Hardware"));
-    nint opticalFlowSession; GpuSdk.Api? opticalFlowApi; Com? hardwareFlowShader;
+    nint opticalFlowSession; GpuSdk.FlowApi? opticalFlowApi; Com? hardwareFlowShader;
     readonly Com?[] opticalFlowTextures=new Com?[4], opticalFlowViews=new Com?[4];
     internal bool ForceSoftwareFlowForDiagnostics { get; set; }
     internal bool HardwareOpticalFlowActive => opticalFlowSession!=0;
@@ -15,7 +15,7 @@ internal sealed unsafe partial class D3DPreview
         if(ForceSoftwareFlowForDiagnostics) return;
         try
         {
-            opticalFlowApi=GpuSdk.Library;
+            opticalFlowApi=GpuSdk.FlowLibrary;
             int result=opticalFlowApi.FlowCreate(device.P,frameRgb[0]!.Texture.P,frameRgb[1]!.Texture.P,(uint)width,(uint)height,out opticalFlowSession,out nint f,out nint b,out nint fc,out nint bc,out uint gw,out uint gh);
             // Returned textures own one COM reference, independently of the session.
             nint[] textures={f,b,fc,bc};

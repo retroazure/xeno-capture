@@ -22,7 +22,7 @@ internal static class RecordingDiagnostics
         foreach (var layout in new[] { PixelLayout.Nv12, PixelLayout.Yuy2 })
             highDefinition.Add(await MeasureHighDefinition(folder, scale, layout));
         CheckResizePixels();
-        return new { result = "PASS", captures, highDefinition, resizeColorAndAspect = "PASS" };
+        return new { result = "PASS", captures, highDefinition, resizeColorAndAspect = "PASS", cpuResize = CheckCpuResize() };
     }
 
     internal static async Task<object> RunFullscreen(string folder)
@@ -233,6 +233,28 @@ internal static class RecordingDiagnostics
         };
     }
 
+    // Hash only generated patterns. Include unusual strides, black bars,
+    // asymmetric borders and two successive uses of each output buffer.
+    static List<string> CheckCpuResize()
+    {
+        var hashes = new List<string>();
+        foreach (var (w, h, width, height) in new[] { (161, 121, 320, 180), (800, 300, 240, 180), (320, 180, 160, 90) })
+        {
+            using var source = new Packet(w * h * 4, false, w, h);
+            using var scaler = new VideoScaler(new RecordingOptions("", w, h, width, height, 60, 1, 0, 0, 0));
+            for (int pass = 0; pass < 2; pass++)
+            {
+                for (int i = 0; i < source.Length; i++)
+                    source.Bytes[i] = (byte)(i * 13 + (i >> 7) + pass * 51);
+                var resized = scaler.Resize(source);
+                if (resized.Length != width * height * 4)
+                    throw new InvalidOperationException("The recording scaler returned the wrong dimensions.");
+                hashes.Add(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(resized)));
+            }
+        }
+        return hashes;
+    }
+
     static void CheckResizePixels()
     {
         const int width = 160, height = 120, lumaSize = width * height;
@@ -262,6 +284,11 @@ internal static class RecordingDiagnostics
     {
         using var apartment = new Apartment();
         using var reader = Native.FileReader(path);
+#if XENO_RUST
+        var modes = RustCore.Modes(reader);
+        if (modes.Count == 0 || !modes.SequenceEqual(CaptureDevices.ManagedModes(reader)))
+            throw new InvalidOperationException("The generated MP4's video formats differ between engines.");
+#endif
         using var type = Native.MediaType(reader, Keys.VideoStream, 0, true)
             ?? throw new InvalidOperationException("The MP4 has no video stream.");
         var (width, height) = Keys.Unpair(type.U64(Keys.Size));

@@ -23,24 +23,33 @@ internal sealed unsafe partial class D3DPreview
         internal readonly string Directory;
         internal readonly nint Cuda, Image, Effects;
         internal readonly Create Start;
+#if !XENO_RUST
         internal readonly Render Generate;
-        internal readonly GpuSdk.Destroy Destroy;
         internal readonly nint Bridge;
+#endif
+        internal readonly GpuSdk.Destroy Destroy;
 
         VfgApi()
         {
             Directory = VfxRuntime.Resolve() ?? throw new RtxVideoUnavailableException("VFG requires NVIDIA Video Effects");
+#if !XENO_RUST
             nint bridge = Bridge = VfxRuntime.LoadBridge();
+#endif
             Cuda = VfxRuntime.Load(Directory, "cudart64_12.dll");
             Image = VfxRuntime.Load(Directory, "NVCVImage.dll");
             VfxRuntime.Load(Directory, "nvngxruntime.dll");
             Effects = VfxRuntime.Load(Directory, "NVVideoEffects.dll");
             VfxRuntime.Load(Directory, "nvVFXVideoFrameGeneration.dll");
+#if XENO_RUST
+            Start = RustCore.xeno_vfg_open;
+            Destroy = RustCore.xeno_effect_close;
+#else
             T Function<T>(string name) where T : Delegate =>
                 Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(bridge, name));
             Start = Function<Create>("XenoVfgCreate");
             Generate = Function<Render>("XenoVfgRender");
             Destroy = Function<GpuSdk.Destroy>("XenoVfgDestroy");
+#endif
         }
     }
 
@@ -48,7 +57,9 @@ internal sealed unsafe partial class D3DPreview
     Task<nint>? loadingVfg;
     int vfgModels;
     readonly GpuSurface?[] vfgInputs = new GpuSurface?[2];
+#if !XENO_RUST
     readonly long[] vfgRevisions = new long[2];
+#endif
     GpuSurface? vfgEstimate;
     internal bool UseVfg { get; set; }
     internal long VfgGenerated { get; private set; }
@@ -57,11 +68,16 @@ internal sealed unsafe partial class D3DPreview
 
     internal void RetryVideoEffects()
     {
+        // Called on the renderer thread after either setup dialog succeeds.
+        if (DlssFallbackReason != null) ResetDlss();
+        if (DlssGenerationFailure != null) ReleaseGeneration();
+        if (RifeFailure != null) ReleaseRife();
         if (VfgFailure != null) ReleaseVfg();
         if (rtxDisabled) ClearRtxVideoFailure();
         if (secondFailure != null) ReleaseSecondPass();
     }
 
+#if !XENO_RUST
     static int VfgModel(MotionQuality quality, int step, int multiplier) =>
         MotionQualityPolicy.ForPhase(quality, step, multiplier) switch
         {
@@ -69,6 +85,7 @@ internal sealed unsafe partial class D3DPreview
             MotionQuality.High => 2,
             _ => 1
         };
+#endif
 
     static void CheckVfg(int stage, int status)
     {
@@ -99,9 +116,24 @@ internal sealed unsafe partial class D3DPreview
 
     void RunVfg(int model, int step, int multiplier)
     {
+#if XENO_RUST
+        void Generate()
+        {
+            var request = new RustCore.Vfg
+            {
+                Context = context.P, Session = vfgSession, Output = vfgEstimate!.Texture.P,
+                A = vfgInputs[0]!.Texture.P, B = vfgInputs[1]!.Texture.P,
+                SourceA = frameRgb[0]!.Texture.P, SourceB = frameRgb[1]!.Texture.P,
+                RevisionA = frameRgbRevision[0], RevisionB = frameRgbRevision[1], Pair = InterpolationPairRevision,
+                Previous = framePrevious, Model = model, Step = step, Multiplier = multiplier
+            };
+            CheckVfg(RustCore.xeno_vfg(request, out int status), status);
+        }
+#else
         void Generate() => CheckVfg(VfgApi.Instance.Generate(vfgSession, vfgInputs[0]!.Texture.P,
             vfgInputs[1]!.Texture.P, vfgEstimate!.Texture.P, framePrevious, model, step, multiplier,
             InterpolationPairRevision, out var code), code);
+#endif
         if (model != 1) { Generate(); return; }
         lock (mediumFlowGate)
         {
@@ -115,12 +147,30 @@ internal sealed unsafe partial class D3DPreview
         }
     }
 
+    // A verified pan already gives both directions of motion. Supply those
+    // to the detail shader without a second flow estimate and CPU readback.
+    // The CUDA provider still synthesizes every requested intermediate.
+    void SetVfgPanFlow(CameraPan pan)
+    {
+        var clear = (delegate* unmanaged[Stdcall]<nint, nint, float*, void>)context.Slot(52); // ClearUnorderedAccessViewFloat
+        float* motion = stackalloc float[4] { (float)pan.X / frameWidth, (float)pan.Y / frameHeight, 1, 0 };
+        clear(context.P, frameForward!.Attachment.P, motion);
+        motion[0] = -motion[0];
+        motion[1] = -motion[1];
+        clear(context.P, frameBackward!.Attachment.P, motion);
+    }
+
     bool TryVfg(int step, int multiplier)
     {
+#if XENO_RUST
+        var plan = RustCore.xeno_model(MotionQuality, step, multiplier, MediumFlowHeight);
+        int model = plan.Index, mask = plan.Mask, flow = plan.Flow;
+#else
         var quality = MotionQuality;
         int model = VfgModel(quality, step, multiplier);
         int mask = (1 << VfgModel(quality, 1, multiplier)) | (1 << VfgModel(quality, (multiplier + 1) / 2, multiplier));
         int flow = (mask & 2) != 0 && MediumFlowHeight is 720 or 864 or 1080 ? MediumFlowHeight : 540;
+#endif
         if ((mask & vfgModels) != mask || (VfgFailure != null && flow != lastMediumFlow))
         {
             if (loadingVfg is { IsCompleted: false }) return false;
@@ -152,6 +202,7 @@ internal sealed unsafe partial class D3DPreview
             ClearPixelInputs();
             ClearComputeBindings();
             UnbindRenderTarget();
+#if !XENO_RUST
             // NVOF and CUDA must not register the same texture. Keep a second
             // GPU-only pair and copy each newly delivered input just once.
             for (int i = 0; i < 2; i++)
@@ -160,6 +211,7 @@ internal sealed unsafe partial class D3DPreview
                 CopyResource(vfgInputs[i]!.Texture, frameRgb[i]!.Texture);
                 vfgRevisions[i] = frameRgbRevision[i];
             }
+#endif
             RunVfg(model, step, multiplier);
             ResolveNeuralDetail(vfgEstimate!, step, multiplier);
             VfgGenerated++;
@@ -193,7 +245,9 @@ internal sealed unsafe partial class D3DPreview
         {
             vfgInputs[i]?.Dispose();
             vfgInputs[i] = null;
+#if !XENO_RUST
             vfgRevisions[i] = 0;
+#endif
         }
         vfgEstimate?.Dispose();
         vfgEstimate = null;

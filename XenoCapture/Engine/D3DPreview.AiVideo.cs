@@ -169,8 +169,11 @@ internal sealed unsafe partial class D3DPreview
         int outputHeight = surface.Height;
         using var staging = Texture(outputWidth, outputHeight, 28, 3, 0, 0x20000);
         CopyResource(staging, surface.Texture);
-        var map = MapResource(staging, ResourceMap.Read);
         var pixels = new byte[checked(outputWidth * outputHeight * 4)];
+#if XENO_RUST
+        RustCore.CopyStaging(context, staging, pixels);
+#else
+        var map = MapResource(staging, ResourceMap.Read);
         try
         {
             int rowBytes = outputWidth * 4;
@@ -180,6 +183,7 @@ internal sealed unsafe partial class D3DPreview
                 (pixels[i], pixels[i + 2]) = (pixels[i + 2], pixels[i]);
         }
         finally { UnmapResource(staging); }
+#endif
         return pixels;
     }
 }

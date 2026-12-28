@@ -44,13 +44,47 @@ internal static class PresentationStressDiagnostics
         checks["adaptiveSourcePacing"] = CheckAdaptiveSourcePacing();
         void Save() => File.WriteAllText(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(checks, new JsonSerializerOptions { WriteIndented = true }));
         void Stage(string text) => File.WriteAllText(Path.Combine(folder, "stage.txt"), text);
+        if (Environment.GetCommandLineArgs().Contains("--gpu-load"))
+        {
+            // Separate process so the exact same workload can accompany an
+            // older executable. Limit both GPU queue depth and wall time.
+            checks["load"] = await Task.Run(() =>
+            {
+                using var apartment = new Apartment();
+                using var frame = FrameGenerationDiagnostics.Pattern(0, 1920, 1080);
+                using var renderer = new D3DPreview(0, 3840, 2160);
+                using var staging = renderer.LoadStaging();
+                renderer.Draw(frame, 0, PreviewUpscaler.Enhanced);
+                Stage("load ready");
+                var elapsed = Stopwatch.StartNew();
+                int draws = 0;
+                while (elapsed.ElapsedMilliseconds < 21_000)
+                {
+                    renderer.RunLoadBatch(frame, staging);
+                    draws += 12;
+                }
+                return new { draws, elapsedMs = elapsed.Elapsed.TotalMilliseconds };
+            });
+            checks["result"] = "PASS";
+            Save();
+            return;
+        }
+        if (Environment.GetCommandLineArgs().Contains("--warp-lifecycle"))
+        {
+            Stage("Frame Warp source priority and stall");
+            checks["warp"] = await CheckWarpLifecycle();
+            await WaitFor(() => Direct3DHost.LiveRenderers == 0 && Packet.LiveBuffers == bufferBaseline);
+            checks["result"] = "PASS";
+            Save();
+            return;
+        }
         if (Environment.GetCommandLineArgs().Contains("--benchmark-pan"))
         {
             Stage("Synthetic 1080p60 pan");
             if (Environment.GetCommandLineArgs().Contains("--write-clip"))
                 checks["clip"] = await RecordingDiagnostics.WritePan(folder);
             else
-                checks["pan"] = await MeasurePan();
+                checks["pan"] = await MeasurePan(folder);
             checks["result"] = "PASS";
             Save();
             return;
@@ -494,12 +528,56 @@ internal static class PresentationStressDiagnostics
         return cases;
     }
 
-    static async Task<object> MeasurePan()
+    static async Task<object> CheckWarpLifecycle()
+    {
+        using var host = new Direct3DHost { Active = true, FrameGeneration = FrameGenerationMode.FrameWarp,
+            DiagnosticRefreshRate = 120, SmoothSourcePacing = false, Duplicates = DuplicateMode.Off };
+        var window = new PreviewWindow(host) { Title = "Frame Warp test", Width = 640, Height = 360, ShowActivated = false };
+        long source = 0;
+        Exception? failure = null;
+        host.FramePresented += p => { if (p.Kind == PresentationKind.Source) Interlocked.Exchange(ref source, p.Time); };
+        host.Failed += error => failure = error;
+        async Task Feed(int step)
+        {
+            using var frame = FrameGenerationDiagnostics.Pattern(step * 12);
+            frame.Time = step * frame.Duration;
+            host.Submit(frame);
+            await WaitFor(() => Interlocked.Read(ref source) == frame.Time || failure != null);
+            if (failure != null) throw failure;
+        }
+        window.Show();
+        try
+        {
+            for (int step = 1; step <= 6; step++)
+            {
+                await Feed(step);
+                await Task.Delay(20);
+            }
+            await WaitFor(() => host.GeneratedPresentations > 0 && host.RepeatedPresentations > 0);
+            long generated = host.GeneratedPresentations, restored = host.RepeatedPresentations;
+            await Task.Delay(150);
+            if (host.GeneratedPresentations != generated || restored != 1 || host.RepeatedPresentations != restored)
+                throw new InvalidOperationException("Warp did not settle on the real image after a stall.");
+            await Feed(7);
+            host.FrameGeneration = FrameGenerationMode.Off;
+            await Feed(8);
+            long stopped = host.GeneratedPresentations;
+            await Task.Delay(70);
+            if (host.GeneratedPresentations != stopped || host.FrameGenerationActive)
+                throw new InvalidOperationException("Warp continued after switching to Off.");
+            return new { generated, restored, sourcePriority = true };
+        }
+        finally { await window.CloseAsync(); }
+    }
+
+    static async Task<object> MeasurePan(string folder)
     {
         var args = Environment.GetCommandLineArgs();
         bool fastTurns = args.Contains("--fast-turns");
         bool deviceClock = args.Contains("--clock-pan");
-        var source = new PacedVideoBackend(1920, 1080, pan: true, fastTurns: fastTurns, deviceClock: deviceClock);
+        bool mixed = args.Contains("--mixed-motion");
+        var source = new PacedVideoBackend(1920, 1080, pan: true, fastTurns: fastTurns, deviceClock: deviceClock,
+            packed: args.Contains("--packed-pan"), mixed: mixed);
         var main = new MainWindow(false, false, (_, _) => new CaptureStream(() => source, TimeSpan.FromSeconds(2)))
             { ShowActivated = false };
         main.Show();
@@ -518,8 +596,18 @@ internal static class PresentationStressDiagnostics
             if (args.Contains("--adaptive-3x"))
                 main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Adaptive3x);
             if (vfg != FrameGenerationMode.Off) main.DiagnosticSelectFrameGeneration(vfg);
+            if (args.Contains("--high-motion") || args.Contains("--balanced-motion"))
+            {
+                main.MotionQualityChoice.SelectedIndex = (int)(args.Contains("--high-motion") ? MotionQuality.High : MotionQuality.Medium);
+                main.DiagnosticSetSourcePacing(false);
+                main.DiagnosticSetSteadyFullscreenPacing(false);
+                main.DuplicateFrames.SelectedIndex = (int)DuplicateMode.Automatic;
+            }
             if (args.Contains("--dlssg-2x"))
                 main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Dlss2x);
+            bool combineWarp = args.Contains("--frame-warp") && main.DiagnosticFrameGeneration != FrameGenerationMode.Off;
+            if (combineWarp) main.FrameWarpToggle.IsChecked = true;
+            else if (args.Contains("--frame-warp")) main.DiagnosticSelectFrameGeneration(FrameGenerationMode.FrameWarp);
             await main.DiagnosticConnect();
             await WaitFor(() => main.DiagnosticHasFrame);
             var display = args.Contains("--secondary-display")
@@ -529,6 +617,11 @@ internal static class PresentationStressDiagnostics
             var host = main.DiagnosticPreview!;
             int preparingFrames = 0;
             if (args.Contains("--steady-pan")) main.DiagnosticSetSteadyFullscreenPacing(true);
+            if (args.Contains("--warp-ai"))
+            {
+                main.DiagnosticSelectAiVideo(true, 2160, 4);
+                await WaitFor(() => host.AiVideoActive);
+            }
             if (args.Contains("--auto-hud")) main.AutoHud.IsChecked = true;
             if (args.Contains("--restore-hud"))
             {
@@ -566,7 +659,9 @@ internal static class PresentationStressDiagnostics
                 var model = args.Contains("--streaming") ? VideoModel.Streaming : VideoModel.HighBitrate;
                 main.AiModel.SelectedIndex = (int)model;
                 long before = main.DiagnosticPresented;
-                main.DiagnosticSelectAiVideo(true, 1440, 3);
+                bool ultra = args.Contains("--ultra-pan");
+                if (ultra) main.AiPrescale.SelectedValue = 4;
+                main.DiagnosticSelectAiVideo(true, ultra ? 2160 : 1440, ultra ? 4 : 3);
                 var clock = Stopwatch.StartNew();
                 while (!host.AiVideoActive)
                 {
@@ -598,9 +693,16 @@ internal static class PresentationStressDiagnostics
                 if (args.Contains("--vfg-switch"))
                 {
                     int sessions = host.VfgSessionCreations;
+                    if (combineWarp) main.FrameWarpToggle.IsChecked = false;
                     await main.DiagnosticWindowed();
                     long before = host.GeneratedPresentations;
                     await WaitFor(() => host.GeneratedPresentations >= before + 5);
+                    if (combineWarp)
+                    {
+                        if (host.WarpWithGeneration || host.FrameGeneration != vfg)
+                            throw new InvalidOperationException("Disabling warp changed VFG or lost the setting.");
+                        main.FrameWarpToggle.IsChecked = true;
+                    }
                     await main.DiagnosticFullscreenOnDisplay(display.Bounds);
                     before = host.GeneratedPresentations;
                     await WaitFor(() => host.GeneratedPresentations >= before + 5 && host.FrameGenerationStatus.Contains("NVIDIA VFG"));
@@ -609,7 +711,11 @@ internal static class PresentationStressDiagnostics
                 }
             }
             if (args.Contains("--dlssg-2x")) await WaitFor(() => host.FrameGenerationStatus.Contains("NVIDIA DLSS-G"));
-            await Task.Delay(1500);
+            if (args.Contains("--rife-2x")) await WaitFor(() => host.FrameGenerationStatus.Contains("RIFE · DirectML"));
+            // Retain the original short warmup for cold-transition checks.
+            // A separate run measures continuous delivery after both models load.
+            int warmupMs = args.Contains("--settled-models") ? 5000 : 1500;
+            await Task.Delay(warmupMs);
             var stamps = new List<long>(2000);
             var sourceAges = new List<double>(720);
             var displayed = new List<(uint Present, uint Refresh)>(2000);
@@ -627,7 +733,13 @@ internal static class PresentationStressDiagnostics
                     if (reasons.Count < 32)
                         reasons.Add(new { index = stamps.Count, step, reason, confidence, unmatched, generatedFraction });
             };
-            int repeats = 0, generated = 0;
+            int repeats = 0, generated = 0, predictions = 0;
+            int warpedFrames = 0, vfgFrames = 0, warpedVfgFrames = 0;
+            int aiGenerated = 0, aiVfg = 0, fallbackSources = 0;
+            var sourceMs = new List<double>(720);
+            var generatedMs = new List<double>(1440);
+            var sourceGaps = new List<long>(720);
+            var generatedGaps = new List<long>(1440);
             long firstSource = 0, lastSource = 0;
             int sources = 0;
             void Record(PresentedFrame frame)
@@ -635,8 +747,31 @@ internal static class PresentationStressDiagnostics
                 lock (stamps)
                 {
                     stamps.Add(Clock.Now);
+                    if (stamps.Count > 1)
+                    {
+                        long gap = stamps[^1] - stamps[^2];
+                        if (frame.Kind == PresentationKind.Source) sourceGaps.Add(gap);
+                        if (frame.Kind == PresentationKind.Interpolated) generatedGaps.Add(gap);
+                    }
                     if (frame.Kind == PresentationKind.Repeated) repeats++;
                     if (frame.Kind == PresentationKind.Interpolated) generated++;
+                    if (frame.Kind == PresentationKind.Source) sourceMs.Add(host.LastSubmissionMs);
+                    if (frame.Kind == PresentationKind.Interpolated) generatedMs.Add(host.LastSubmissionMs);
+                    if (frame.Kind == PresentationKind.Interpolated && host.AiVideoActive)
+                    {
+                        aiGenerated++;
+                        if (frame.FromVfg) aiVfg++;
+                    }
+                    if (frame.Kind == PresentationKind.Source &&
+                        host.FrameGeneration != FrameGenerationMode.Off && !host.FrameGenerationActive)
+                        fallbackSources++;
+                    if (frame.Kind == PresentationKind.Predicted) predictions++;
+                    if (frame.Warped) warpedFrames++;
+                    if (frame.FromVfg)
+                    {
+                        vfgFrames++;
+                        if (frame.Warped) warpedVfgFrames++;
+                    }
                     if (frame.Kind == PresentationKind.Source)
                     {
                         if (sources++ == 0) firstSource = frame.Time;
@@ -659,8 +794,21 @@ internal static class PresentationStressDiagnostics
             uint[] refreshSteps;
             object[] repeatDetails;
             int repeatedFrames, generatedFrames;
+            static double? Tail(List<long> gaps) => gaps.Count == 0 ? null : gaps.Order().ElementAt((int)(gaps.Count * .99)) / 10000.0;
+            double? sourceGapP99, generatedGapP99;
+            static double[] Costs(List<double> values)
+            {
+                if (values.Count == 0) return [];
+                values.Sort();
+                return [values[values.Count / 2], values[(int)(values.Count * .95)]];
+            }
+            double[] sourceDraw, generatedDraw;
             lock (stamps)
             {
+                sourceDraw = Costs(sourceMs);
+                generatedDraw = Costs(generatedMs);
+                sourceGapP99 = Tail(sourceGaps);
+                generatedGapP99 = Tail(generatedGaps);
                 times = stamps.ToArray();
                 ages = sourceAges.Order().ToArray();
                 refreshSteps = displayed.Zip(displayed.Skip(1), (a, b) =>
@@ -671,10 +819,21 @@ internal static class PresentationStressDiagnostics
                 repeatDetails = reasons.ToArray();
             }
             if (times.Length < 100) throw new InvalidOperationException("Insufficient preview samples.");
+            double durationMs = (times[^1] - times[0]) / 10_000.0;
+            if (durationMs < 11_900)
+                throw new InvalidOperationException($"Incomplete pan. Received {durationMs:F1} ms of callbacks with {host.FrameWaitTimeouts} timeouts.");
+            if (combineWarp && (warpedFrames == 0 || generatedFrames == 0 || predictions != 0 ||
+                (vfg != FrameGenerationMode.Off && warpedVfgFrames == 0)))
+                throw new InvalidOperationException("The selected provider and Frame Warp did not run together.");
+            if (!combineWarp && warpedFrames != 0)
+                throw new InvalidOperationException("Combined warp was active without the checkbox.");
+            if (!combineWarp && args.Contains("--frame-warp") && FrameWarpTiming.Interval(166_667, DisplayTiming.RefreshRate(host.Handle)) > 0 &&
+                (predictions == 0 || generatedFrames != 0))
+                throw new InvalidOperationException("Camera motion did not exercise the frame warp path.");
             var intervals = times.Zip(times.Skip(1), (a, b) => (b - a) / 10000.0).Order().ToArray();
             long? dropped = deviceClock && sources > 0 ? source.DeliveredBetween(firstSource, lastSource) - sources : null;
             return new { display.Bounds.Width, display.Bounds.Height, refreshHz = DisplayTiming.RefreshRate(host.Handle),
-                deviceClock, sources, dropped, host.SteadyFullscreenPacing,
+                deviceClock, durationMs, sources, dropped, host.SteadyFullscreenPacing,
                 sourceAgeP95Ms = ages.Length > 0 ? ages[(int)(ages.Length * .95)] : (double?)null,
                 consecutiveDisplaySamples = refreshSteps.Length,
                 displayRefreshP99 = refreshSteps.Length > 0 ? refreshSteps[(int)(refreshSteps.Length * .99)] : (uint?)null,
@@ -682,11 +841,32 @@ internal static class PresentationStressDiagnostics
                 host.DlssStatus, serial = host.DiagnosticSerialPhases,
                 fps = intervals.Length * 1000 / intervals.Sum(), p99 = intervals[(int)(intervals.Length * .99)],
                 gapsOver25 = intervals.Count(g => g > 25), maxGapMs = intervals[^1],
-                accepted = times.Length, repeatedFrames, generatedFrames, host.VfgSessionCreations, host.FrameGenerationStatus, host.FrameWaitTimeouts,
+                accepted = times.Length, repeatedFrames, generatedFrames, predictions, warpedFrames, vfgFrames, warpedVfgFrames,
+                sourceGapP99, generatedGapP99,
+                host.VfgSessionCreations, host.FrameGenerationStatus, host.FrameWaitTimeouts,
                 preparingFrames, host.DlssActive, host.AiVideoStatus, host.GenerationStatusFormats, reasons = repeatDetails, fastTurns,
+                mixed, warmupMs, aiGenerated, aiVfg, fallbackSources, sourceDraw, generatedDraw, host.SmoothSourcePacing,
+                host.MotionQuality, host.Duplicates, host.AiVideo.Prescale,
                 panPairs = Interlocked.Read(ref host.VerifiedPanPairs) - startPans };
         }
-        finally { await main.DiagnosticClose().WaitAsync(TimeSpan.FromSeconds(8)); }
+        finally
+        {
+            var timer = Stopwatch.StartNew();
+            bool completed = false;
+            try
+            {
+                await main.DiagnosticClose().WaitAsync(TimeSpan.FromSeconds(8));
+                completed = true;
+            }
+            finally
+            {
+                File.WriteAllText(Path.Combine(folder, "shutdown.json"), JsonSerializer.Serialize(new
+                {
+                    completed, elapsedMs = timer.Elapsed.TotalMilliseconds,
+                    Direct3DHost.LiveRenderers, Packet.LiveBuffers, main.DiagnosticConnected
+                }));
+            }
+        }
     }
 
     static async Task<Dictionary<string, object>> RunNativePlayback(bool aiMotion = false, bool steadyOnly = false)
@@ -974,7 +1154,7 @@ internal static class PresentationStressDiagnostics
     }
 
     internal sealed class PacedVideoBackend(int width, int height, long arrivalJitter = 0, bool pan = false, long arrivalSpike = 0,
-        bool settle = false, bool deviceClock = false, bool fastTurns = false, bool packed = false) : ICaptureBackend
+        bool settle = false, bool deviceClock = false, bool fastTurns = false, bool packed = false, bool mixed = false) : ICaptureBackend
     {
         const int SpikeInterval = 60, SettlingBlock = 120;
         const long Period = 166_667;
@@ -1049,8 +1229,12 @@ internal static class PresentationStressDiagnostics
                 long shiftPixels = fastTurns ? (index + (index - 1) / 24) * 72 : index * 19;
                 int stride = Layout.PixelStride(), pitch = width * stride;
                 int shift = (int)(shiftPixels % width) * stride;
+                // Opposite motion exercises the optical-flow and readback
+                // path that a pure translation can skip. Keep YUY2 pairs intact.
+                int local = (int)(index * 8 % width) * stride;
                 for (int y = 0; y < height; y++)
                 {
+                    if (mixed) shift = y < height / 2 ? local : pitch - local;
                     int row = y * pitch;
                     pattern.AsSpan(row + shift, pitch - shift).CopyTo(frame.Bytes.AsSpan(row));
                     pattern.AsSpan(row, shift).CopyTo(frame.Bytes.AsSpan(row + pitch - shift));

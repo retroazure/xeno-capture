@@ -1,4 +1,12 @@
-param([switch]$Standalone, [string]$AndroidUsbArchive)
+param(
+    [switch]$Standalone,
+    [string]$AndroidUsbArchive,
+    [switch]$Rust,
+    [switch]$LegacyGpu,
+    [switch]$NoRestore,
+    [string]$SignedNativeDirectory,
+    [string]$PublisherSha256
+)
 $ErrorActionPreference = 'Stop'
 
 function Open-VerifiedAndroidArchive([string]$path) {
@@ -47,7 +55,28 @@ function Write-AndroidEntry($entry, [string]$folder) {
 
 $projectPath = Join-Path $PSScriptRoot 'XenoCapture\XenoCapture.csproj'
 $artifactsPath = Join-Path $PSScriptRoot 'artifacts'
-$publishPath = Join-Path $artifactsPath $(if ($Standalone) { 'standalone' } else { 'portable' })
+$engine = Join-Path $PSScriptRoot 'rust'
+$variant = if ($Standalone) { 'standalone' } else { 'portable' }
+if (!$LegacyGpu) { $variant = "open-$variant" }
+if ($Rust) { $variant = "rust-$variant" }
+$signingArgs = @()
+if ($SignedNativeDirectory -or $PublisherSha256) {
+    if ($LegacyGpu -or !$Rust -or !$Standalone -or !$SignedNativeDirectory -or !$PublisherSha256) {
+        throw 'Signed packaging requires -Rust -Standalone, -SignedNativeDirectory and -PublisherSha256.'
+    }
+    $signedRoot = (Get-Item -LiteralPath $SignedNativeDirectory -Force).FullName
+    if ($signedRoot -match '[;,%$*?]' -or $signedRoot.StartsWith('\\')) {
+        throw 'Use a local signing directory without MSBuild metacharacters.'
+    }
+    $verify = Join-Path $PSScriptRoot 'tools/Test-XenoSignatures.ps1'
+    $nativeHashes = & $verify -Directory $signedRoot -PublisherSha256 $PublisherSha256 -NativeOnly
+    $signingArgs = @("-p:XenoSignedNativeDirectory=$signedRoot")
+    $variant = 'rust-signed-standalone'
+}
+$publishPath = Join-Path $artifactsPath $variant
+if ($SignedNativeDirectory -and (Test-Path -LiteralPath $publishPath)) {
+    throw 'Signed packaging requires a fresh output directory.'
+}
 foreach ($directory in $artifactsPath, $publishPath) {
     if ((Test-Path -LiteralPath $directory) -and
         ((Get-Item -LiteralPath $directory -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -57,13 +86,56 @@ foreach ($directory in $artifactsPath, $publishPath) {
 
 $archive = $null
 try {
+    if (!$LegacyGpu -and (Test-Path -LiteralPath $publishPath)) {
+        # Never publish over stale content, a linked subdirectory or a prior signed stage.
+        & (Join-Path $PSScriptRoot 'tools/Test-OpenPackage.ps1') -Directory $publishPath -Managed:(!$Rust) -WithAndroid:([bool]$AndroidUsbArchive) -Preflight
+    }
     if ($AndroidUsbArchive) { $archive = Open-VerifiedAndroidArchive $AndroidUsbArchive }
+    if (!$LegacyGpu -and !$SignedNativeDirectory) {
+        & (Join-Path $PSScriptRoot 'tools/Build-OpenNative.ps1') -Managed:(!$Rust)
+    } elseif ($Rust -and !$SignedNativeDirectory) {
+        $target = Join-Path $engine 'target'
+        foreach ($path in $engine, $target, (Join-Path $target 'release')) {
+            if ((Test-Path -LiteralPath $path) -and
+                ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Unexpected Rust directory link.'
+            }
+        }
+        Push-Location -LiteralPath $engine
+        try {
+            & cargo build --offline --locked --release --target-dir $target
+            if ($LASTEXITCODE -ne 0) { throw 'Rust engine build failed.' }
+        } finally { Pop-Location }
+    }
+    $engineFlags = @("-p:XenoRust=$($Rust.IsPresent)", "-p:XenoOpenRuntime=$(!$LegacyGpu)")
+    if ($NoRestore) { $engineFlags += '--no-restore' }
     if ($Standalone) {
-        & dotnet publish $projectPath -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o $publishPath --nologo
+        & dotnet publish $projectPath @engineFlags @signingArgs -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o $publishPath --nologo
     } else {
-        & dotnet publish $projectPath -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=None -o $publishPath --nologo
+        & dotnet publish $projectPath @engineFlags -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=None -o $publishPath --nologo
     }
     if ($LASTEXITCODE -ne 0) { throw 'Xeno Capture build failed.' }
+    if ($SignedNativeDirectory) {
+        $published = & $verify -Directory $publishPath -PublisherSha256 $PublisherSha256 -NativeOnly
+        foreach ($name in $nativeHashes.Keys) {
+            if ($nativeHashes[$name] -ne $published[$name]) { throw "Published file changed for $name." }
+        }
+        Write-Warning 'The executable still requires signing. Run tools/Test-XenoSignatures.ps1 on the final folder after signing.'
+    }
+    if ($Rust) {
+        $guide = Join-Path $publishPath 'RUST PREVIEW.txt'
+        if ((Test-Path -LiteralPath $guide) -and
+            ((Get-Item -LiteralPath $guide -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Unexpected Rust preview guide link.'
+        }
+        $sourceGuide = Join-Path $engine 'RUST PREVIEW.txt'
+        if ($SignedNativeDirectory) {
+            $notes = ((Get-Content -LiteralPath $sourceGuide -Raw) -split 'This is an unsigned local preview\.', 2)[0]
+            Set-Content -LiteralPath $guide -Value $notes.TrimEnd() -Encoding UTF8
+        } else {
+            Copy-Item -LiteralPath $sourceGuide -Destination $guide
+        }
+    }
 
     if ($archive) {
         $helperDirectory = [IO.Directory]::CreateDirectory((Join-Path $publishPath 'android'))
@@ -79,5 +151,16 @@ try {
     }
 } finally {
     if ($archive) { $archive.Dispose() }
+}
+if (!$LegacyGpu) {
+    foreach ($name in 'LICENSE','README.md','QUICK START.txt','THIRD-PARTY NOTICES.txt','PRIVACY.md','SIGNING.md') {
+        $destination = Join-Path $publishPath $name
+        if ((Test-Path -LiteralPath $destination) -and
+            ((Get-Item -LiteralPath $destination -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Unexpected link in documentation.'
+        }
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $destination
+    }
+    & (Join-Path $PSScriptRoot 'tools/Test-OpenPackage.ps1') -Directory $publishPath -Managed:(!$Rust) -WithAndroid:([bool]$AndroidUsbArchive)
 }
 Write-Output (Join-Path $publishPath 'XenoCapture.exe')

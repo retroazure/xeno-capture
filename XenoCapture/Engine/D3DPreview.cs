@@ -15,7 +15,7 @@ internal sealed unsafe partial class D3DPreview : IDisposable
     {
         public uint Width, Height, Format, Stereo, Samples, Quality, Usage, Count, Scaling, Effect, Alpha, Flags;
     }
-    [StructLayout(LayoutKind.Sequential)] struct TextureDesc
+    [StructLayout(LayoutKind.Sequential)] internal struct TextureDesc
     { public uint Width, Height, Mips, ArraySize, Format, Samples, Quality, Usage, Bind, Cpu, Misc; }
     [StructLayout(LayoutKind.Sequential)] struct BufferDesc
     { public uint Size, Usage, Bind, Cpu, Misc, Structure; }
@@ -38,13 +38,20 @@ internal sealed unsafe partial class D3DPreview : IDisposable
                 + refreshDelta * (10_000_000.0 / refreshHz));
         }
     }
+    Com device = null!, context = null!;
+    Com? vertexShader, pixelShader, aiPixelShader, sampler, constants, image, imageView, chroma, chromaView;
+    int disposed;
+#if XENO_RUST
+    // The Rust output owns the flip chain, frame credit and back buffer.
+    // Its render view is borrowed until the next resize or detach.
+    nint presentation, borrowedView;
+#else
     [DllImport("kernel32.dll", SetLastError = true)] static extern uint WaitForMultipleObjects(uint count, nint* handles, int waitAll, uint milliseconds);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(nint handle);
-    Com device = null!, context = null!;
-    Com? swap, swap2, target, renderView, vertexShader, pixelShader, aiPixelShader, sampler, constants, image, imageView, chroma, chromaView;
+    Com? swap, swap2, target, renderView;
     nint frameReady;
-    int disposed;
     bool frameSlotReady;
+#endif
     int width, height, inputWidth, inputHeight;
     PixelLayout layout; PreviewUpscaler previousUpscaler;
     readonly record struct ShaderParameters(float Width, float Height, float Sharpness, float Nv12, float FullRange, float Bt601, float EdgeStepX = 0, float EdgeStepY = 0,
@@ -86,6 +93,12 @@ internal sealed unsafe partial class D3DPreview : IDisposable
             else if (!deferTarget) CreateTarget();
             // Cache embedded bytecode, while each device owns its GPU shaders.
             vertexShader = Shader(VertexBytecode.Value, 12); pixelShader = Shader(PixelBytecode.Value, 15);
+#if XENO_RUST
+            Native.Hr(RustCore.xeno_graphics(device.P, context.P, vertexShader.P, pixelShader.P,
+                sizeof(ShaderParameters), out var samplerHandle, out var buffer));
+            sampler = new(samplerHandle);
+            constants = new(buffer);
+#else
             var sd = new SamplerDesc { Filter = 0x15, U = 3, V = 3, W = 3, Comparison = 1, MaxLod = float.MaxValue };
             nint p; Native.Hr(((delegate* unmanaged[Stdcall]<nint, SamplerDesc*, nint*, int>)device.Slot(23))(device.P, &sd, &p)); sampler = new(p);
             var bd = new BufferDesc { Size = (uint)sizeof(ShaderParameters), Usage = 2, Bind = 4, Cpu = 0x10000 };
@@ -95,15 +108,23 @@ internal sealed unsafe partial class D3DPreview : IDisposable
             ((delegate* unmanaged[Stdcall]<nint, nint, nint, uint, void>)context.Slot(9))(context.P, pixelShader.P, 0, 0);
             p = sampler.P; ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)context.Slot(10))(context.P, 0, 1, &p);
             p = constants.P; ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)context.Slot(16))(context.P, 0, 1, &p);
+#endif
         }
         catch { Dispose(); throw; }
     }
     public void AttachWindow(nint hwnd, int w, int h)
     {
+#if XENO_RUST
+        if (presentation != 0) throw new InvalidOperationException("The renderer already has a presentation target.");
+#else
         if (target != null) throw new InvalidOperationException("The renderer already has a presentation target.");
+#endif
         PresentationScale = 1;
         fullscreenMotionOutput = null;
         width = Math.Max(1, w); height = Math.Max(1, h);
+#if XENO_RUST
+        CreateTarget(hwnd);
+#else
         using var dxgi = device.Query(new Guid("54ec77fa-1377-44e6-8c32-88fd5f44c84c"))
             ?? throw new InvalidOperationException("The preview adapter is unavailable.");
         nint p;
@@ -121,6 +142,7 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         Native.Hr(((delegate* unmanaged[Stdcall]<nint, uint, int>)swap2.Slot(31))(swap2.P, 1));
         frameReady = ((delegate* unmanaged[Stdcall]<nint, nint>)swap2.Slot(33))(swap2.P);
         CreateTarget();
+#endif
     }
 
     internal void ResetForLayout(FrameGenerationMode mode)
@@ -140,6 +162,26 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         }
         else ResetInterpolation();
     }
+#if XENO_RUST
+    void CreateTarget(nint hwnd = 0) =>
+        Native.Hr(RustCore.xeno_output(device.P, hwnd, width, height, out presentation, out borrowedView));
+
+    void ReleaseTarget()
+    {
+        borrowedView = 0;
+        RustCore.xeno_output_close(Interlocked.Exchange(ref presentation, 0));
+    }
+
+    public void Resize(int w, int h)
+    {
+        if (w < 1 || h < 1 || (w == width && h == height)) return;
+        UnbindRenderTarget();
+        if (presentation == 0) Native.Hr(RustCore.xeno_output(device.P, 0, w, h, out presentation, out borrowedView));
+        else Native.Hr(RustCore.xeno_resize(presentation, device.P, w, h, out borrowedView));
+        width = w;
+        height = h;
+    }
+#else
     void ReleaseRenderTarget()
     {
         if (context != null) UnbindRenderTarget();
@@ -183,10 +225,16 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         if (swap != null) Native.Hr(((delegate* unmanaged[Stdcall]<nint, uint, uint, uint, uint, uint, int>)swap.Slot(13))(swap.P, 0, (uint)w, (uint)h, 0, 0x40));
         CreateTarget();
     }
+#endif
     internal void SubmitPendingDraw() => ((delegate* unmanaged[Stdcall]<nint, void>)context.Slot(111))(context.P);
 
-    public FrameSlotWait WaitForFrameSlot(nint interrupt, uint timeoutMs)
+    public FrameSlotWait WaitForFrameSlot(nint interrupt, uint timeoutMs, bool endpoint = false)
     {
+#if XENO_RUST
+        int result = RustCore.xeno_ready(presentation, interrupt, timeoutMs, endpoint ? 1 : 0, out int error);
+        if (result < 0) throw new System.ComponentModel.Win32Exception(error, "DXGI frame readiness wait failed.");
+        return (FrameSlotWait)result;
+#else
         // Preserve the consumed credit until Present succeeds, including when
         // a configuration change supersedes the frame that was waiting.
         if (frameSlotReady || frameReady == 0) return FrameSlotWait.Ready;
@@ -196,19 +244,37 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         if (result == 1) return FrameSlotWait.Interrupted;
         if (result == 258) return FrameSlotWait.TimedOut;
         throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "DXGI frame readiness wait failed.");
+#endif
     }
     Com Texture(int w, int h, uint format, uint usage, uint bind, uint cpu)
     {
         var desc = new TextureDesc { Width = (uint)w, Height = (uint)h, Mips = 1, ArraySize = 1, Format = format, Samples = 1, Usage = usage, Bind = bind, Cpu = cpu };
+#if XENO_RUST
+        Native.Hr(RustCore.xeno_surface(device.P, desc, 0, out var surface));
+        return new(surface.Texture);
+#else
         nint p; Native.Hr(((delegate* unmanaged[Stdcall]<nint, TextureDesc*, nint, nint*, int>)device.Slot(5))(device.P, &desc, 0, &p)); return new(p);
+#endif
     }
     Com View(Com texture)
+#if XENO_RUST
+    {
+        Native.Hr(RustCore.xeno_view(device.P, texture.P, out var view));
+        return new(view);
+    }
+#else
     { nint p; Native.Hr(((delegate* unmanaged[Stdcall]<nint, nint, nint, nint*, int>)device.Slot(7))(device.P, texture.P, 0, &p)); return new(p); }
+#endif
     Com Shader(byte[] bytecode, int slot)
     {
         fixed (byte* data = bytecode)
         {
+#if XENO_RUST
+            Native.Hr(RustCore.xeno_shader(device.P, slot, data, (nuint)bytecode.Length, out var shader));
+            return new(shader);
+#else
             nint p; Native.Hr(((delegate* unmanaged[Stdcall]<nint, nint, nuint, nint, nint*, int>)device.Slot(slot))(device.P, (nint)data, (nuint)bytecode.Length, 0, &p)); return new(p);
+#endif
         }
     }
     void SetPreviewPixelShader(bool aiResampling)
@@ -221,6 +287,7 @@ internal sealed unsafe partial class D3DPreview : IDisposable
     void BindPixelShader(Com shader) =>
         ((delegate* unmanaged[Stdcall]<nint, nint, nint, uint, void>)context.Slot(9))(context.P, shader.P, 0, 0);
 
+#if !XENO_RUST
     void Upload(Com texture, byte* source, int pitch, int rows)
     {
         Mapped map;
@@ -240,6 +307,7 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         }
         finally { ((delegate* unmanaged[Stdcall]<nint, nint, uint, void>)context.Slot(UnmapSubresourceSlot))(context.P, texture.P, 0); }
     }
+#endif
     void SetGraphicsParameters(ShaderParameters parameters)
     {
         if (!parametersValid || parameters != previousParameters)
@@ -286,8 +354,13 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         }
         fixed (byte* data = frame.Bytes)
         {
+#if XENO_RUST
+            Native.Hr(RustCore.xeno_upload_frame(context.P, image.P, chroma?.P ?? 0, data, frame.Length,
+                layout, inputWidth, inputHeight));
+#else
             Upload(image, data, inputWidth * layout.PixelStride(), inputHeight);
             if (chroma != null) Upload(chroma, data + inputWidth * inputHeight, inputWidth, inputHeight / 2);
+#endif
         }
         imageUploadRevision++;
         var source = new ImageSource(imageView!, chromaView, inputWidth, inputHeight, layout, frame.FullRange, frame.Bt601, ++sourceContentRevision);
@@ -315,6 +388,11 @@ internal sealed unsafe partial class D3DPreview : IDisposable
     Viewport FittedViewport(int sourceWidth, int sourceHeight, Rectangle? clip = null)
     {
         var area = clip ?? new Rectangle(0, 0, width, height);
+#if XENO_RUST
+        Viewport result;
+        RustCore.xeno_viewport(area, sourceWidth, sourceHeight, &result);
+        return result;
+#else
         float scale = Math.Min((float)area.Width / sourceWidth, (float)area.Height / sourceHeight);
         float fittedWidth = sourceWidth * scale, fittedHeight = sourceHeight * scale;
         return new Viewport
@@ -322,12 +400,14 @@ internal sealed unsafe partial class D3DPreview : IDisposable
             X = area.Left + (area.Width - fittedWidth) / 2, Y = area.Top + (area.Height - fittedHeight) / 2,
             Width = fittedWidth, Height = fittedHeight, MaxDepth = 1
         };
+#endif
     }
 
     internal float EffectStrength { get; set; } = 1;
 
     void RenderSource(ImageSource source, double sharpness, PreviewUpscaler upscaler,
-        Com? hudBefore = null, Com? hudAfter = null, Rectangle? dock = null)
+        Com? hudBefore = null, Com? hudAfter = null, Rectangle? dock = null, bool retainForWarp = false,
+        float? warpRemaining = null)
     {
         fullscreenMotionOutput = null;
         var viewport = FittedViewport(source.Width, source.Height);
@@ -455,9 +535,12 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         // Keep the processing size stable. Only the final draw follows the
         // animated rectangle, so Auto upscalers never chase its dimensions.
         if (dock.HasValue) viewport = FittedViewport(source.Width, source.Height, dock);
-        DrawPrepared(output, viewport, docking: dock.HasValue);
+        if (warpRemaining is float remaining && PairWarpActive)
+            DrawWarp(output, viewport, pairWarpLead, remaining, Repair);
+        else
+            DrawPrepared(output, viewport, docking: dock.HasValue);
         // The renderer owns these views until its next source draw or detach.
-        if (RetainFullscreenOutput) fullscreenMotionOutput = output;
+        if (RetainFullscreenOutput || retainForWarp) fullscreenMotionOutput = output;
     }
 
     internal void RedrawFullscreenMotion(Rectangle? dock = null)
@@ -466,7 +549,7 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         DrawPrepared(output, FittedViewport(output.SourceWidth, output.SourceHeight, dock), docking: dock.HasValue);
     }
 
-    void DrawPrepared(PreparedOutput output, Viewport viewport, bool docking = false, Com? pixelOverride = null)
+    void DrawPrepared(PreparedOutput output, Viewport viewport, bool docking = false, Com? pixelOverride = null, bool warp = false)
     {
         var parameters = output.Parameters;
         if (EdgeSmoothing && output.UsePreviewFilters)
@@ -478,7 +561,11 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         views[0] = output.Color.P;
         views[1] = output.Chroma?.P ?? 0;
         ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)context.Slot(SetPixelResourcesSlot))(context.P, 0, 2, views);
+#if XENO_RUST
+        nint rt = borrowedView != 0 ? borrowedView : throw new InvalidOperationException("Missing preview target.");
+#else
         nint rt = renderView!.P;
+#endif
         ((delegate* unmanaged[Stdcall]<nint, uint, nint*, nint, void>)context.Slot(SetRenderTargetsSlot))(context.P, 1, &rt, 0);
         // Animate the final draw rectangle after the upscaler chooses its output size.
         bool transitioning = !docking && PresentationScale < 1;
@@ -497,7 +584,7 @@ internal sealed unsafe partial class D3DPreview : IDisposable
                 float alignedReduction = 0;
                 // These exact ratios cover at most two texels per axis when
                 // the viewport starts on a whole output pixel.
-                if (!DiagnosticDisableFastAiReduction && !docking && !transitioning
+                if (!DiagnosticDisableFastAiReduction && !docking && !transitioning && !warp
                     && footprintX == footprintY && footprintX is 1.5f or 2f
                     && viewport.X == MathF.Truncate(viewport.X) && viewport.Y == MathF.Truncate(viewport.Y)
                     && viewport.Width * footprintX == parameters.Width && viewport.Height * footprintY == parameters.Height)
@@ -523,14 +610,22 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         bool useAiShader = parameters.AiFootprintX > 0 || aiFilters;
         if (output.Raw != null)
         {
-            pixelOverride = useAiShader ? aiHudPixelShader ??= Shader(AiHudBytecode.Value, 15)
+            if (!warp) pixelOverride = useAiShader ? aiHudPixelShader ??= Shader(AiHudBytecode.Value, 15)
                 : hudPixelShader ??= Shader(HudBytecode.Value, 15);
             nint* raw = stackalloc nint[2] { output.Raw.P, output.RawChroma?.P ?? 0 };
             ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)context.Slot(SetPixelResourcesSlot))(context.P, 2, 2, raw);
         }
+        if (warp) pixelOverride = useAiShader ? warpAiShader : warpShader;
         if (pixelOverride == null) SetPreviewPixelShader(useAiShader);
         SetGraphicsParameters(parameters);
         // Each flip-discard buffer must be cleared where the video leaves a border.
+#if XENO_RUST
+        bool clear = docking || transitioning || (long)width * output.SourceHeight != (long)height * output.SourceWidth;
+        if (clear) TargetClears++;
+        var restore = aiPixelShaderBound ? aiPixelShader : pixelShader;
+        RustCore.xeno_draw(context.P, clear ? rt : 0, &viewport, pixelOverride?.P ?? 0, restore?.P ?? 0,
+            output.Raw == null ? 0 : 1);
+#else
         if (docking || transitioning || (long)width * output.SourceHeight != (long)height * output.SourceWidth)
         {
             float* black = stackalloc float[4];
@@ -549,11 +644,16 @@ internal sealed unsafe partial class D3DPreview : IDisposable
             nint* empty = stackalloc nint[2] { 0, 0 };
             ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)context.Slot(SetPixelResourcesSlot))(context.P, 2, 2, empty);
         }
+#endif
     }
     public bool Present(bool allowBlocking, uint syncInterval)
     {
-        if (swap == null) return true;
         const int stillDrawing = unchecked((int)0x887A000A);
+#if XENO_RUST
+        int status = RustCore.xeno_present(presentation, allowBlocking ? 1 : 0, syncInterval);
+        if (status == stillDrawing) return false; // Lost-credit recovery is always nonblocking.
+#else
+        if (swap == null) return true;
         const uint doNotWait = 0x8;
 
         int status;
@@ -568,15 +668,33 @@ internal sealed unsafe partial class D3DPreview : IDisposable
                 (swap.P, syncInterval, doNotWait, &parameters);
             if (status == stillDrawing) return false;
         }
+#endif
         if (status < 0)
         {
             int reason = GetDeviceRemovalReason();
             throw new COMException($"D3D11 presentation failed (device reason 0x{reason:X8}).", status);
         }
         if (status != 0) return false; // A status such as occlusion did not enqueue a frame.
+#if !XENO_RUST
         frameSlotReady = false;
+#endif
         return true;
     }
+#if XENO_RUST
+    internal bool TryGetDisplayFrame(out DxgiFrameStatistics stats) =>
+        RustCore.xeno_stats(presentation, out stats) == 0 && stats.SyncQpcTime > 0;
+
+    internal uint? LastPresentCount() =>
+        RustCore.xeno_present_count(presentation, out uint count) == 0 ? count : null;
+
+    void CopyTarget(Com staging)
+    {
+        if (presentation == 0) throw new InvalidOperationException("Missing preview target.");
+        Native.Hr(RustCore.xeno_copy_output(presentation, context.P, staging.P));
+    }
+#else
+    void CopyTarget(Com staging) => CopyResource(staging, target!);
+
     internal bool TryGetDisplayFrame(out DxgiFrameStatistics stats)
     {
         DxgiFrameStatistics sample = default;
@@ -591,14 +709,31 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         return swap != null && ((delegate* unmanaged[Stdcall]<nint, uint*, int>)swap.Slot(17))(swap.P, &count) == 0
             ? count : null;
     }
+#endif
+    internal void RunLoadBatch(Packet frame, Com staging)
+    {
+        for (int i = 0; i < 12; ++i)
+        {
+            frame.Time += 166_667;
+            Draw(frame, 0, PreviewUpscaler.Enhanced);
+        }
+        CopyTarget(staging);
+        MapResource(staging, ResourceMap.Read);
+        UnmapResource(staging);
+    }
+    internal Com LoadStaging() => Texture(width, height, 87, 3, 0, 0x20000);
     public byte[] Readback()
     {
         using var staging = Texture(width, height, 87, 3, 0, 0x20000);
-        CopyResource(staging, target!);
-        var map = MapResource(staging, ResourceMap.Read);
+        CopyTarget(staging);
         var bytes = new byte[width * height * 4];
+#if XENO_RUST
+        RustCore.CopyStaging(context, staging, bytes);
+#else
+        var map = MapResource(staging, ResourceMap.Read);
         try { for (int y = 0; y < height; y++) Marshal.Copy(map.Data + (int)(y * map.Pitch), bytes, y * width * 4, width * 4); }
         finally { UnmapResource(staging); }
+#endif
         return bytes;
     }
     public void Dispose()

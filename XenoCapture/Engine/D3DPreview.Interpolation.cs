@@ -24,12 +24,34 @@ internal sealed unsafe partial class D3DPreview
     Com? framePan;
     internal CameraPan VerifiedPan { get; private set; }
     internal bool GenerationCoolingDown => Clock.Now < frameCooldown;
+#if XENO_RUST
+    uint vfgPauseLevel;
+#endif
+    internal void ResetGenerationBudget()
+    {
+        frameCooldown = 0;
+#if XENO_RUST
+        vfgPauseLevel = 0;
+        motionBudget = default;
+#else
+        frameAnalysisSamples = frameBudgetOverruns = 0;
+#endif
+    }
     internal void PauseGeneration()
     {
+#if XENO_RUST
+        frameCooldown = UseVfg ? RustCore.xeno_vfg_pause(Clock.Now, frameCooldown, ref vfgPauseLevel)
+            : Clock.Now + 20_000_000;
+#else
         frameCooldown = Clock.Now + 20_000_000;
+#endif
         CanGenerateMidpoint = false;
         FrameGenerationDetail = "GPU budget fallback";
+#if XENO_RUST
+        motionBudget.Overruns = 0;
+#else
         frameBudgetOverruns = 0;
+#endif
     }
     static readonly Lazy<byte[]> SlowSynthesizeCode = new(() => ShaderBytecode("Frame.SynthesizeSlow"));
     Com? frameDownsample, frameCompare, frameMotion, frameSynthesize, frameSlowSynthesize, frameConstants, frameStats, frameStatsView, frameStatsReadback;
@@ -38,7 +60,11 @@ internal sealed unsafe partial class D3DPreview
     Com? neuralDetail;
     readonly long[] frameRgbRevision=new long[2];
     int frameCurrent = -1, framePrevious = -1, frameWidth, frameHeight, analysisWidth, analysisHeight, flowWidth, flowHeight;
+#if XENO_RUST
+    RustCore.Budget motionBudget;
+#else
     int frameAnalysisSamples, frameBudgetOverruns;
+#endif
     long frameCurrentTime, framePreviousTime, frameCurrentDuration, framePreviousDuration, frameCooldown;
     bool frameDisabled, predictiveSurfaces;
     Packet? frameLastDistinct;
@@ -103,15 +129,18 @@ internal sealed unsafe partial class D3DPreview
     }
     void FrameCompute(Com shader, Com? a, Com? b, Com? forward, Com? backward, Com? output0, Com? output1, Com? stats, int groupsX, int groupsY, float alpha = .5f, uint flags = 0, Com? neural = null)
     {
-        ClearPixelInputs(); UnbindRenderTarget();
         var parameters = new FlowParameters(frameWidth, frameHeight, analysisWidth, analysisHeight,
             shader == framePan ? VerifiedPan.X : flowWidth, shader == framePan ? VerifiedPan.Y : flowHeight, alpha, flags);
-        var mapped = MapResource(frameConstants!, ResourceMap.WriteDiscard);
-        try { *(FlowParameters*)mapped.Data = parameters; }
-        finally { UnmapResource(frameConstants!); }
         nint cb = frameConstants!.P, linear = sampler!.P;
         nint* sources = stackalloc nint[5] { a?.P ?? 0, b?.P ?? 0, forward?.P ?? 0, backward?.P ?? 0, neural?.P ?? 0 };
         nint* targets = stackalloc nint[3]; targets[0] = output0?.P ?? 0; targets[1] = output1?.P ?? 0; targets[2] = stats?.P ?? 0;
+#if XENO_RUST
+        Native.Hr(RustCore.xeno_compute(context.P, shader.P, cb, linear, &parameters, sources, targets, groupsX, groupsY));
+#else
+        ClearPixelInputs(); UnbindRenderTarget();
+        var mapped = MapResource(frameConstants!, ResourceMap.WriteDiscard);
+        try { *(FlowParameters*)mapped.Data = parameters; }
+        finally { UnmapResource(frameConstants!); }
         try
         {
             ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)context.Slot(71))(context.P, 0, 1, &cb);
@@ -122,7 +151,9 @@ internal sealed unsafe partial class D3DPreview
             ((delegate* unmanaged[Stdcall]<nint, uint, uint, uint, void>)context.Slot(41))(context.P, (uint)groupsX, (uint)groupsY, 1);
         }
         finally { ClearComputeBindings(); }
+#endif
     }
+    [StructLayout(LayoutKind.Sequential)]
     readonly record struct FrameStatistics(uint Changed,uint Large,uint Sum,uint Samples,uint Active,uint Trusted,uint Generated)
     { public double Mean => Sum / (Math.Max(1.0,Samples)*4095); }
     void ClearFrameStatistics()
@@ -150,8 +181,12 @@ internal sealed unsafe partial class D3DPreview
         TryMapFrameStatistics(0, out var statistics);
         return statistics;
     }
-    bool SkipRepeatedCapture(long start)
+    bool SkipRepeatedCapture(long start, bool undoWarpSwap = false)
     {
+        // A 30 FPS game on a 60 Hz transport has a duplicate between
+        // distinct images. It must not consume a motion history slot.
+        if (undoWarpSwap) (olderBackward, frameBackward) = (frameBackward, olderBackward);
+        pairWarpLead = 0;
         VerifiedPan = default;
         FrameWasDuplicate = true;
         framePrevious = -1;
@@ -161,7 +196,7 @@ internal sealed unsafe partial class D3DPreview
         return true;
     }
     public bool PrepareInterpolation(Packet frame, long contentDuration = 0, bool cappedGame = false,
-        bool checkPan = false, bool forceHalfRate = false)
+        bool checkPan = false, bool forceHalfRate = false, int warpMultiplier = 0)
     {
         FrameWasDuplicate=false;
         if (frameDisabled) return false;
@@ -180,23 +215,29 @@ internal sealed unsafe partial class D3DPreview
             }
             CopyToRgb(UploadFrame(frame, convertNext: true), frameRgb[candidate]!);
             frameRgbRevision[candidate] = ++sourceContentRevision;
-            FrameCompute(frameDownsample!,frameRgb[candidate]!.View,null,null,null,frameLow[candidate]!.Attachment,null,null,(analysisWidth+15)/16,(analysisHeight+7)/8);
             bool timely = previous >= 0 && frame.Time > frameCurrentTime
                 && frame.Time - frameCurrentTime <= Math.Max(duration, 1) * 5 / 2;
             bool withinBudget = !GenerationCoolingDown;
+            if (!timely || !withinBudget) warpMultiplier = 0;
+            StartPairWarp(warpMultiplier);
             bool compared = (cappedGame || checkPan) && previous >= 0;
             bool batched = compared && timely && withinBudget && HardwareOpticalFlowActive;
             FrameStatistics stats = default;
             // A confirmed translation has independent luma and color checks.
             // Its warp still checks both endpoint colors per pixel on the GPU.
             var pan = checkPan && batched ? CameraPan.Detect(frameLastDistinct, frame) : default;
+            if (pan != default && UseVfg) SetVfgPanFlow(pan);
             if (pan == default && (compared || (timely && withinBudget)))
             {
+                // Verified translations bypass the low-resolution comparison.
+                // Materialize either missing endpoint when motion changes.
+                DownsamplePredictionSource(previous);
+                DownsamplePredictionSource(candidate);
                 ClearFrameStatistics();
                 FrameCompute(frameCompare!, frameLow[previous]!.View, frameLow[candidate]!.View,
                     null, null, null, null, frameStatsView, (analysisWidth+15)/16, (analysisHeight+7)/8);
             }
-            if (compared && pan == default)
+            if (compared && pan == default && (cappedGame || batched))
             {
                 // Exact duplicates already bypassed the GPU. Queue hardware
                 // analysis alongside comparison and map their shared counters once.
@@ -204,7 +245,7 @@ internal sealed unsafe partial class D3DPreview
                 stats = ReadFrameStatistics();
                 if (cappedGame && ((stats.Changed == 0 && stats.Mean < .00075)
                     || (stats.Changed < stats.Samples * .0001 && stats.Mean < .00015)))
-                    return SkipRepeatedCapture(start);
+                    return SkipRepeatedCapture(start, undoWarpSwap: warpMultiplier >= 2);
                 CheckOpticalFlowResult(flowResult);
             }
             VerifiedPan = pan;
@@ -225,28 +266,46 @@ internal sealed unsafe partial class D3DPreview
                 stats = ReadFrameStatistics();
             }
             FrameAnalysisMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+#if XENO_RUST
+            var decision = RustCore.xeno_motion(&stats, ref motionBudget, duration, FrameAnalysisMs,
+                HardwareOpticalFlowActive ? 1 : 0, cappedGame ? 1 : 0, pan == default ? 0 : 1,
+                DisableFrameBudgetForDiagnostics ? 1 : 0);
+            FrameMotionConfidence = decision.Confidence;
+            bool stationary = decision.Kind == RustCore.MotionKind.Still;
+            bool sceneCut = decision.Kind == RustCore.MotionKind.Cut;
+            CanGenerateMidpoint = decision.Kind == RustCore.MotionKind.Ready;
+#else
             FrameMotionConfidence = pan != default ? 1 : stats.Active == 0 ? 0 : stats.Trusted / (double)stats.Active;
             bool stationary=pan == default && (stats.Changed==0 || (!HardwareOpticalFlowActive && stats.Mean<(cappedGame ? .00005 : .001)));
             bool sceneCut=(stats.Mean>.35 && stats.Large>stats.Samples*.8) || (stats.Mean>.12 && FrameMotionConfidence<.15);
             CanGenerateMidpoint = !stationary && !sceneCut && (pan != default ||
                 stats.Active > 0 && FrameMotionConfidence >= (HardwareOpticalFlowActive ? .2 : cappedGame ? .35 : .75));
+#endif
+            if (warpMultiplier >= 2) FinishPairWarp(warpMultiplier);
             FrameGenerationDetail = stationary ? "Static frame" : sceneCut ? "Scene-cut fallback" :
                 !CanGenerateMidpoint ? "Complex-motion fallback" : pan != default ? "Camera pan" :
                 HardwareOpticalFlowActive ? "NVIDIA optical flow" : "Software motion checked";
+#if XENO_RUST
+            // GPU readback includes work queued by the previous AI pass.
+            // Use actual capture and presentation loss for those pipelines.
+            if (decision.Pause != 0 && !UseVfg && !AiVideo.Enabled) PauseGeneration();
+#else
             if (!DisableFrameBudgetForDiagnostics && ++frameAnalysisSamples>3 && FrameAnalysisMs>Math.Min(HardwareOpticalFlowActive ? 10 : 6,duration/(HardwareOpticalFlowActive ? 20000.0 : 40000.0))) frameBudgetOverruns++; else frameBudgetOverruns=0;
             if (frameBudgetOverruns >= 3) PauseGeneration();
+#endif
             return true;
         }
         catch (Exception error) when (error is InterpolationUnavailableException || CanFallbackFromUpscaling(error))
         { DisposeInterpolation(); frameDisabled=true; FrameGenerationFailure="Frame generation unavailable. "+error.Message; return false; }
     }
-    public void RenderCachedFrame(double sharpness, PreviewUpscaler upscaler)
+    public void RenderCachedFrame(double sharpness, PreviewUpscaler upscaler, bool retainForWarp = false, bool pairEndpoint = false)
     {
         if (!HasInterpolationFrame) throw new InvalidOperationException("No cached source frame.");
         long start = Stopwatch.GetTimestamp();
         var source = frameRgb[frameCurrent]!;
         RenderSource(new(source.View, null, frameWidth, frameHeight, ContentRevision: frameRgbRevision[frameCurrent],
-            RtxInput: predictiveSurfaces ? source.Texture : null), sharpness, upscaler);
+            RtxInput: predictiveSurfaces ? source.Texture : null), sharpness, upscaler, retainForWarp: retainForWarp,
+            warpRemaining: pairEndpoint ? 0 : null);
         LastUploadDrawMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
     }
     Com SynthesisShader(int step, int multiplier, out uint flags)
@@ -256,7 +315,10 @@ internal sealed unsafe partial class D3DPreview
         flags = (uint)(Repair & (FrameRepair.FixedAreas | FrameRepair.AutoHud));
         if (!HardwareOpticalFlowActive) return frameSynthesize!;
         if (VerifiedPan != default)
+        {
+            if (PairWarpActive) flags |= 1u; // Preserve exact stationary pixels in Pan.
             return framePan ??= Shader(PanCode.Value, 18);
+        }
 
         MotionQuality quality = MotionQualityPolicy.ForPhase(MotionQuality, step, multiplier);
         flags |= hardwareFlow;
@@ -365,7 +427,8 @@ internal sealed unsafe partial class D3DPreview
         PresentationKind kind = PresentationKind.Repeated;
         long start = Stopwatch.GetTimestamp();
         GeneratedPixelFraction = UnmatchedHighContrastFraction = 0;
-        if (CanGenerateMidpoint && ((UseVfg && TryVfg(step, multiplier)) || (UseRife && TryRife(step, multiplier)) ||
+        bool fromVfg = CanGenerateMidpoint && UseVfg && TryVfg(step, multiplier);
+        if (CanGenerateMidpoint && (fromVfg || (UseRife && TryRife(step, multiplier)) ||
             (UseDlssGeneration && TryGenerateDlss(step, multiplier))))
         {
             source = frameGenerated!.View;
@@ -407,6 +470,10 @@ internal sealed unsafe partial class D3DPreview
             // The synthesis pass counts high-contrast pixels with no verified warp.
             int pixels = frameWidth * frameHeight;
             UnmatchedHighContrastFraction = generated.Changed / (double)pixels;
+#if XENO_RUST
+            bool unsafeSynthesis = RustCore.xeno_unsafe_motion(generated.Changed, generated.Generated, pixels,
+                multiplier, HardwareOpticalFlowActive ? 1 : 0) != 0;
+#else
             bool extensiveUnmatchedMotion = generated.Changed > pixels / 8;
             // Allow a coherent camera pan with a localized occlusion. At 2×
             // and 3× require four times as many synthesized pixels as unmatched
@@ -416,6 +483,7 @@ internal sealed unsafe partial class D3DPreview
                 : HardwareOpticalFlowActive && generated.Changed <= pixels / 5
                     && generated.Generated >= generated.Changed * 4;
             bool unsafeSynthesis = extensiveUnmatchedMotion && !enoughMotionEvidence;
+#endif
             if (unsafeSynthesis)
             {
                 CanGenerateMidpoint = false;
@@ -437,16 +505,22 @@ internal sealed unsafe partial class D3DPreview
         // Keep lettering independent of the chosen interpolation provider.
         // These views remain valid until the next pair replaces its history.
         RenderSource(new(source, null, frameWidth, frameHeight, ContentRevision: revision, RtxInput: rtxInput),
-            sharpness, upscaler, frameRgb[framePrevious]!.View, frameRgb[frameCurrent]!.View);
+            sharpness, upscaler, frameRgb[framePrevious]!.View, frameRgb[frameCurrent]!.View,
+            warpRemaining: kind == PresentationKind.Interpolated ? (multiplier - step) / (float)multiplier : null);
         LastUploadDrawMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         // Rejected pairs keep the original cut timing at every output phase.
         long time = kind == PresentationKind.Interpolated
             ? framePreviousTime + (frameCurrentTime - framePreviousTime) * step / multiplier
             : framePreviousTime;
-        return new(time, frameCurrentDuration / multiplier, kind);
+        return new(time, frameCurrentDuration / multiplier, kind)
+        {
+            Warped = kind == PresentationKind.Interpolated && PairWarpActive,
+            FromVfg = fromVfg
+        };
     }
     internal void DiscardInterpolationPair()
     {
+        StartPairWarp(0);
         frameLastDistinct?.Dispose();
         frameLastDistinct = null;
         frameCurrent = framePrevious = -1;
@@ -455,7 +529,14 @@ internal sealed unsafe partial class D3DPreview
     }
 
     public void ResetInterpolation()
-    { DisposeInterpolation(); frameDisabled = false; FrameGenerationFailure = null; FrameGenerationDetail = "Warming up"; frameCooldown = 0; frameAnalysisSamples = frameBudgetOverruns = 0; FrameWasDuplicate = false; }
+    {
+        DisposeInterpolation();
+        frameDisabled = false;
+        FrameGenerationFailure = null;
+        FrameGenerationDetail = "Warming up";
+        ResetGenerationBudget();
+        FrameWasDuplicate = false;
+    }
     void DisposeInterpolation()
     {
         ReleasePhases();
@@ -469,6 +550,7 @@ internal sealed unsafe partial class D3DPreview
         neuralDetail?.Dispose();
         neuralDetail = null;
         framePredict?.Dispose(); framePredict = null;
+        ReleaseFrameWarp();
         predictionReadbackPending = false;
         fullscreenMotionOutput = null;
         if (context != null)

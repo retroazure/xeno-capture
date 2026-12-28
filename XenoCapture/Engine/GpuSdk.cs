@@ -1,7 +1,5 @@
 using System;
 using System.IO;
-using System.Linq;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 // Every P/Invoke in this assembly targets a Windows system library.
@@ -21,14 +19,11 @@ internal static class GpuSdk
         readonly nint module;
         internal readonly string Directory;
         internal readonly CreateVsr VsrCreate; internal readonly EvaluateVsr VsrEvaluate; internal readonly Destroy VsrDestroy;internal readonly SynchronizeVsr VsrSynchronize;
-        internal readonly CreateFlow FlowCreate; internal readonly EvaluateFlow FlowEvaluate; internal readonly Destroy FlowDestroy;
         internal Api(string directory)
         {
             Directory = directory;
             var assembly = typeof(GpuSdk).Assembly;
-            string expected = assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
-                .FirstOrDefault(attribute => attribute.Key == "XenoGpuBridgeSha256")?.Value
-                ?? throw new InvalidDataException("The build is missing its GPU bridge checksum.");
+            string expected = GpuRuntime.BridgeHash("XenoGpuBridge.dll");
             string path = Path.Combine(Directory, "XenoGpuBridge.dll");
             using var verified = OpenVerifiedDll(path, expected);
             module = NativeLibrary.Load(path, assembly, DllImportSearchPath.System32);
@@ -40,9 +35,6 @@ internal static class GpuSdk
                 VsrEvaluate = Function<EvaluateVsr>("XenoVsrEvaluate");
                 VsrDestroy = Function<Destroy>("XenoVsrDestroy");
                 VsrSynchronize = Function<SynchronizeVsr>("XenoVsrSynchronize");
-                FlowCreate = Function<CreateFlow>("XenoOfCreate");
-                FlowEvaluate = Function<EvaluateFlow>("XenoOfEvaluate");
-                FlowDestroy = Function<Destroy>("XenoOfDestroy");
             }
             catch { NativeLibrary.Free(module); throw; }
         }
@@ -77,6 +69,42 @@ internal static class GpuSdk
         catch { file.Dispose(); throw; }
     }
 
-    static readonly Lazy<Api> library = new(() => new Api(Path.Combine(AppContext.BaseDirectory, "gpu")));
-    internal static Api Library=>library.Value;
+    // Optical flow uses the installed display driver. It must remain available
+    // independently of the optional NGX/RTX Video package.
+    internal sealed class FlowApi
+    {
+        internal readonly CreateFlow FlowCreate;
+        internal readonly EvaluateFlow FlowEvaluate;
+        internal readonly Destroy FlowDestroy;
+
+        internal FlowApi()
+        {
+#if XENO_OPEN_RUNTIME
+            const string name = "XenoFlowBridge";
+#else
+            const string name = "XenoGpuBridge";
+#endif
+            string path = Path.Combine(AppContext.BaseDirectory, "gpu", name + ".dll");
+            using var verified = OpenVerifiedDll(path, GpuRuntime.EmbeddedHash(name));
+            nint module = NativeLibrary.Load(path, typeof(GpuSdk).Assembly, DllImportSearchPath.System32);
+            try
+            {
+                T Function<T>(string export) where T : Delegate =>
+                    Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(module, export));
+                FlowCreate = Function<CreateFlow>("XenoOfCreate");
+                FlowEvaluate = Function<EvaluateFlow>("XenoOfEvaluate");
+                FlowDestroy = Function<Destroy>("XenoOfDestroy");
+            }
+            catch { NativeLibrary.Free(module); throw; }
+        }
+    }
+
+    static readonly Lazy<FlowApi> flow = new(() => new FlowApi());
+    internal static FlowApi FlowLibrary => flow.Value;
+
+    // Cache successful loads only. Setup may finish after a failed preview.
+    static Api? library;
+    static object? sync;
+    internal static Api Library => System.Threading.LazyInitializer.EnsureInitialized(
+        ref library, ref sync, static () => new Api(GpuRuntime.Folder));
 }

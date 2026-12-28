@@ -11,14 +11,15 @@ internal sealed unsafe partial class D3DPreview
     bool predictionReadbackPending;
     readonly long[] predictionDownsampleRevision = new long[2];
 
-    internal bool CachePredictionSource(Packet frame, long period, bool allowRepeatSkip)
+    internal bool CachePredictionSource(Packet frame, long period, bool allowRepeatSkip, bool warp = false)
     {
         FrameWasDuplicate = false;
         if (frameDisabled) return false;
         try
         {
             EnsureInterpolation(frame.Width, frame.Height, predictive: true);
-            framePredict ??= Shader(PredictCode.Value, 18);
+            if (warp) EnsureFrameWarp();
+            else framePredict ??= Shader(PredictCode.Value, 18);
             long delta = frame.Time - frameCurrentTime;
             if (allowRepeatSkip && frameCurrent >= 0 && delta > 0
                 && delta < period - frame.Duration / 4 && frame.IsExactVideoRepeatOf(frameLastDistinct))

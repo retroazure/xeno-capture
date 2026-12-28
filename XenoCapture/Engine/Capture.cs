@@ -17,6 +17,22 @@ internal sealed record CaptureDevice(string Name, string Id, bool Audio)
 internal sealed record VideoMode(uint Index, int Width, int Height, int Numerator, int Denominator, Guid Subtype)
 {
     public double Fps => (double)Numerator / Math.Max(1, Denominator);
+
+    internal static VideoMode? Preferred(IReadOnlyList<VideoMode> modes)
+    {
+        // The driver list is ordered by resolution, then frame rate. Keep
+        // the existing 1080p60 target, including fractional broadcast rates.
+        var target = modes.FirstOrDefault(m => m.Width == 1920 && m.Height == 1080 && m.Fps <= 61)
+            ?? modes.FirstOrDefault(m => m.Width <= 1920 && m.Fps <= 61)
+            ?? modes.FirstOrDefault();
+        if (target == null) return null;
+
+        // A 59.94 YUY2 mode can replace 60, but a 30 fps mode cannot.
+        return modes.FirstOrDefault(m => m.Subtype == Keys.Yuy2 && (m.Width & 1) == 0 &&
+            m.Width == target.Width && m.Height == target.Height &&
+            Math.Abs(m.Fps - target.Fps) <= target.Fps / 1000) ?? target;
+    }
+
     public override string ToString()
     {
         var fourcc = Encoding.ASCII.GetString(Subtype.ToByteArray(), 0, 4);
@@ -123,9 +139,14 @@ internal sealed class Packet : IDisposable
         return previous != null && !Audio && !previous.Audio && !ReferenceEquals(storage, previous.storage)
             && Width == previous.Width && Height == previous.Height && Layout == previous.Layout
             && Length == previous.Length && FullRange == previous.FullRange && Bt601 == previous.Bt601
+#if XENO_RUST
+            && RustCore.SamePixels(this, previous);
+#else
             && SamePixels(Bytes.AsSpan(0, Length), previous.Bytes.AsSpan(0, Length));
+#endif
     }
 
+#if !XENO_RUST
     bool SamePixels(ReadOnlySpan<byte> current, ReadOnlySpan<byte> prior)
     {
         // Letterboxing and static HUDs can leave megabytes unchanged above the action.
@@ -141,6 +162,7 @@ internal sealed class Packet : IDisposable
         return current.SequenceEqual(prior);
     }
 
+#endif
     internal void ValidateVideoBuffer()
     {
         // The native upload consumes tightly packed planes. The pooled array can
@@ -161,10 +183,20 @@ internal sealed class Packet : IDisposable
 }
 internal static class CaptureDevices
 {
-    public static unsafe List<CaptureDevice> List(bool audio)
+    public static List<CaptureDevice> List(bool audio)
     {
         using var usage = MediaFoundationUsage.Enter(); using var apartment = new Apartment(); using var attrs = Native.Attributes();
         attrs.Guid(Keys.SourceType, audio ? Keys.AudioSource : Keys.VideoSource);
+#if XENO_RUST
+        return RustCore.Devices(attrs, audio);
+#else
+        return ManagedDevices(attrs, audio);
+#endif
+    }
+
+    // Kept in the preview for the opt-in, metadata-only comparison.
+    internal static List<CaptureDevice> ManagedDevices(Com attrs, bool audio)
+    {
         Native.Hr(Native.MFEnumDeviceSources(attrs.P, out var array, out var count));
         var devices = new List<CaptureDevice>();
         try
@@ -182,7 +214,13 @@ internal static class CaptureDevices
     public static Com Open(CaptureDevice device)
     {
         using var attrs = Native.Attributes(); attrs.Guid(Keys.SourceType, device.Audio ? Keys.AudioSource : Keys.VideoSource);
-        attrs.String(device.Audio ? Keys.AudioLink : Keys.VideoLink, device.Id); return Native.Source(attrs);
+        attrs.String(device.Audio ? Keys.AudioLink : Keys.VideoLink, device.Id);
+#if XENO_RUST
+        Native.Hr(RustCore.xeno_source(attrs.P, out var source));
+        return new(source);
+#else
+        return Native.Source(attrs);
+#endif
     }
     public static List<VideoMode> Modes(CaptureDevice device)
     {
@@ -190,17 +228,28 @@ internal static class CaptureDevices
         try
         {
             using var attrs = Native.Attributes(); attrs.U32(Keys.ReaderDoesNotShutdownSource, 1); using var reader = Native.Reader(source, attrs);
-            var result = new List<VideoMode>();
-            for (uint i = 0; i < 1024; i++)
-            {
-                using var type = Native.MediaType(reader, Keys.VideoStream, i); if (type == null) break;
-                var (w, h) = Keys.Unpair(type.U64(Keys.Size)); var (n, d) = Keys.Unpair(type.U64(Keys.Rate));
-                if (w > 0 && h > 0 && w <= 7680 && h <= 4320 && n > 0 && d > 0)
-                    result.Add(new(i, w, h, n, d, type.Guid(Keys.Subtype)));
-            }
-            return result.OrderByDescending(x => x.Width * x.Height).ThenByDescending(x => x.Fps).ToList();
+#if XENO_RUST
+            return RustCore.Modes(reader);
+#else
+            return ManagedModes(reader);
+#endif
         }
         finally { source.Call(12); }
+    }
+
+    internal static List<VideoMode> ManagedModes(Com reader)
+    {
+        var result = new List<VideoMode>();
+        for (uint i = 0; i < 1024; i++)
+        {
+            using var type = Native.MediaType(reader, Keys.VideoStream, i);
+            if (type == null) break;
+            var (w, h) = Keys.Unpair(type.U64(Keys.Size));
+            var (n, d) = Keys.Unpair(type.U64(Keys.Rate));
+            if (w > 0 && h > 0 && w <= 7680 && h <= 4320 && n > 0 && d > 0)
+                result.Add(new(i, w, h, n, d, type.Guid(Keys.Subtype)));
+        }
+        return result.OrderByDescending(x => x.Width * x.Height).ThenByDescending(x => x.Fps).ToList();
     }
 }
 

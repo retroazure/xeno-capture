@@ -25,8 +25,13 @@ internal sealed unsafe partial class D3DPreview
             var api = VfgApi.Instance;
             VfxRuntime.Load(api.Directory, "nvngx_vsr.dll");
             VfxRuntime.Load(api.Directory, "nvVFXVideoSuperRes.dll");
+#if XENO_RUST
+            Start = RustCore.xeno_sr_open;
+            Run = RustCore.xeno_sr_run;
+#else
             Start = Marshal.GetDelegateForFunctionPointer<Create>(NativeLibrary.GetExport(api.Bridge, "XenoSrCreate"));
             Run = Marshal.GetDelegateForFunctionPointer<Render>(NativeLibrary.GetExport(api.Bridge, "XenoSrRender"));
+#endif
         }
     }
 

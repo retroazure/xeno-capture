@@ -95,6 +95,8 @@
             <TextBlock x:Name="ThemeAction" Text="Light mode" FontSize="12" VerticalAlignment="Center"/>
           </StackPanel>
         </Button>
+        <Button x:Name="GpuSetupButton" Content="GPU setup" Click="OpenGpuSetup" Margin="0,0,8,0"
+                Visibility="Collapsed" ToolTip="Install or verify RTX Video, DLSS, DLAA and RIFE"/>
         <Button x:Name="FeedbackButton" Content="Feedback" Click="ShowFeedbackSettings" Margin="0,0,8,0"
                 ToolTip="Interface sounds and animations"/>
         <Button Content="Recordings ↗" Click="OpenRecordings" Margin="0,0,8,0"/>
@@ -300,7 +302,7 @@
               <TextBlock Text="Frame generation" Margin="0,12,0,6" Style="{StaticResource Label}"/>
               <ComboBox x:Name="PreviewFrameGeneration" SelectedIndex="0" SelectionChanged="FrameGenerationChanged"
                         AutomationProperties.Name="Frame generation"
-                        ToolTip="Interpolation adds about one content frame of delay. The monitor must support the output rate. Preview only.">
+                        ToolTip="Interpolation adds about one content frame of delay. Frame Warp predicts from recent images instead. Preview only.">
                 <ComboBoxItem Content="Off · Standard motion"/>
                 <ComboBoxItem Content="Adaptive 2× · Motion checked"/>
                 <ComboBoxItem Content="Adaptive 3× · Motion checked"/>
@@ -332,7 +334,12 @@
                               ToolTip="Reserve an extra capture interval to smooth occasional 50 ms frame pairs on a 60 FPS signal."/>
                 <ComboBoxItem Content="VFG Auto · Match display"
                               ToolTip="Choose up to 8× from the display and source rates. Reduce the multiplier if the GPU falls behind."/>
+                <ComboBoxItem Content="Frame Warp only · Experimental"
+                              ToolTip="Predict short camera movements between real frames on high-refresh displays. Uses video only. Fast turns and sudden stops can distort edges. Up to 1080p input."/>
               </ComboBox>
+              <CheckBox x:Name="FrameWarpToggle" Content="Frame Warp · Experimental" Margin="0,8,0,0"
+                        Visibility="Collapsed" Checked="FrameWarpChanged" Unchecked="FrameWarpChanged"
+                        ToolTip="Shift steady motion slightly ahead in the final display pass. Keeps your generator and frame rate. Sudden stops or moving text can distort."/>
               <DockPanel Margin="0,6,0,0">
                 <Button x:Name="VfgSetupButton" DockPanel.Dock="Right" Content="Install VFG" Click="OpenVfxSetup"
                         Foreground="{DynamicResource Accent}" Background="{DynamicResource AccentSoft}"

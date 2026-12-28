@@ -33,7 +33,7 @@ internal sealed unsafe partial class D3DPreview
         string cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Xeno Capture", "dlss-cache");
         Directory.CreateDirectory(cache);
-        CheckGeneration(DlssApi.Instance.Value.StartFg(owner.P, directory, cache, w, h, factor,
+        CheckGeneration(DlssApi.Instance.StartFg(owner.P, directory, cache, w, h, factor,
             lite ? 1 : 0, out nint result));
         return result;
     }
@@ -47,13 +47,13 @@ internal sealed unsafe partial class D3DPreview
             _ = pending.ContinueWith(task =>
             {
                 using var verified = file;
-                if (task.IsCompletedSuccessfully) DlssApi.Instance.Value.DestroyFg(task.Result);
+                if (task.IsCompletedSuccessfully) DlssApi.Instance.DestroyFg(task.Result);
                 else _ = task.Exception;
             }, TaskScheduler.Default);
         }
         else
         {
-            if (generator != 0) DlssApi.Instance.Value.DestroyFg(generator);
+            if (generator != 0) DlssApi.Instance.DestroyFg(generator);
             generationModel?.Dispose();
         }
         generationModel = null;
@@ -88,11 +88,11 @@ internal sealed unsafe partial class D3DPreview
         if (DlssGenerationFailure != null) return false;
         try
         {
-            var api = DlssApi.Instance.Value;
+            var api = DlssApi.Instance;
             if (generator == 0 && loadingGenerator == null)
             {
                 CheckRtxAdapter("DLSS Frame Generation");
-                string directory = Path.Combine(AppContext.BaseDirectory, "gpu");
+                string directory = GpuRuntime.Folder;
                 generationModel = GpuSdk.OpenVerifiedDll(Path.Combine(directory, "nvngx_dlssg.dll"), GenerationHash);
                 nint retained = device.P;
                 Marshal.AddRef(retained);
@@ -130,7 +130,7 @@ internal sealed unsafe partial class D3DPreview
         {
             ReleaseGeneration();
             Native.Hr(GetDeviceRemovalReason());
-            DlssGenerationFailure = ex is RtxVideoUnavailableException ? ex.Message : "DLSS-G files unavailable";
+            DlssGenerationFailure = ex is RtxVideoUnavailableException ? ex.Message : "DLSS-G unavailable · check GPU setup";
             return false;
         }
     }

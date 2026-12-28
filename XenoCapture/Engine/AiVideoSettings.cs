@@ -8,6 +8,11 @@ internal sealed record AiVideoSettings(bool Enabled = false, int OutputHeight = 
 {
     internal static readonly AiVideoSettings Off = new();
     internal static readonly int[] Heights = [0, 720, 1080, 1440, 2160, 2880, 3456, 4032, 4320];
+#if XENO_RUST
+    internal static int ValidPrescale(int value) => RustCore.xeno_prescale(value);
+    internal static (int Width, int Height) InputSize(int w, int h, int prescale) => RustCore.xeno_input(new(w, h), prescale).Pair;
+    internal static AiVideoSettings Validate(AiVideoSettings value) => RustCore.ValidateAi(value);
+#else
     internal static int ValidPrescale(int value) => value is >= 0 and <= 4 or >= 50 and <= 90 ? value : 0;
     internal static (int Width, int Height) InputSize(int w, int h, int prescale)
     {
@@ -33,6 +38,7 @@ internal sealed record AiVideoSettings(bool Enabled = false, int OutputHeight = 
             && second == value.SecondHeight && tier == value.SecondQuality
             ? value : new(value.Enabled, height, quality, model, prescale, second, tier, value.SecondStreaming, value.Smart);
     }
+#endif
     internal bool DoubleSr => SecondHeight > 0 && !NativeOnly;
     internal bool SmartActive => Enabled && Smart && Model == VideoModel.Standard && !DoubleSr;
     internal uint SecondLevel => (uint)((SecondStreaming ? 19 : 15) + SecondQuality);
@@ -53,9 +59,13 @@ internal sealed record AiVideoSettings(bool Enabled = false, int OutputHeight = 
     }
     internal static (int Width, int Height) Fit(int sw, int sh, int height, double viewportWidth = 0, double viewportHeight = 0)
     {
+#if XENO_RUST
+        return RustCore.xeno_target(new(sw, sh), height, viewportWidth, viewportHeight).Pair;
+#else
         double bw=height==0?viewportWidth:height*16.0/9,bh=height==0?viewportHeight:height;
         // Fit the source aspect ratio inside the requested output. Never reduce source detail.
         double factor=Math.Max(1,Math.Min(bw/sw,bh/sh));
         return(Math.Max(sw,(int)Math.Round(sw*factor)),Math.Max(sh,(int)Math.Round(sh*factor)));
+#endif
     }
 }

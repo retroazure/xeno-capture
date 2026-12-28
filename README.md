@@ -4,6 +4,19 @@ Xeno Capture is an open-source Windows x64 app for viewing and recording HDMI vi
 
 **Frame generation, RTX Video, DLSS and DLAA are experimental preview features.** They process the captured image on the PC, are off by default, and leave recordings and snapshots on their existing paths. Use the standard preview to see the source cadence with the least processing.
 
+## Optional GPU setup
+
+The base app supports HDMI preview, recording, image scaling, standard motion modes and driver-backed optical flow. Keep the supplied **gpu** folder with Xeno. The Rust build needs only its small optical-flow bridge there. GPU setup is optional. It does not change your playback settings.
+
+1. For RTX Video, DLSS, DLAA, DLSS Frame Generation or RIFE, choose **GPU setup** in the top bar. These features require compatible hardware.
+2. Choose **Import folder** and select the original `gpu` folder of an older matching Xeno installation, such as **Rust Fullscreen Timing**, or choose **Download** to fetch the [0.10.26-r8 archive](https://github.com/retroazure/xeno-capture/releases/tag/v0.10.26-r8) from GitHub (189 MB). Allow 450 MB free. No older application is unpacked or run. Xeno checks the exact archive SHA-256 and copies only 18 approved GPU files and licenses. Offline imports use the same per-file SHA-256 checks.
+3. Review the licenses, accept if authorized, then choose **Install**. Close the dialog and choose the desired mode. Videos continue with the available fallback when a provider cannot load. NVIDIA VFG uses **Install VFG** independently.
+4. To verify the installed files, reopen **GPU setup**. To repair or remove them, close all Xeno instances and move or delete only `%LOCALAPPDATA%\Xeno Capture\GpuRuntimes\0.10.26-r8`. Other copies using that version will also lose access. To uninstall the app, close it and delete its folder. See [local data and removal](PRIVACY.md#removal).
+
+## Code signing policy
+
+The open package is being prepared for review. Local builds are unsigned. See the [Code signing policy](SIGNING.md) and [Privacy policy](PRIVACY.md).
+
 ## Scope
 
 The HDMI workflow starts with an unprotected SDR signal and ends with local preview, audio monitoring, or files. Android phones can also be previewed over a USB data cable. A 1080p60 signal with stereo audio is a good starting point for console capture. Active video playback requests that Windows keep the system and display awake until the capture session disconnects or the app closes. Console rendering and controller input stay on the console. Game emulation, live streaming, HDR, VRR, and protected HDMI capture are outside the app's scope.
@@ -94,6 +107,14 @@ Some capture cards deliver a run of 16 ms frames followed by a 32 ms interval. W
 
 Choose **Output → Frame generation**. Generation supports input up to 1080p. With automatic duplicate removal, a 2× multiplier targets 60 FPS for a 30 FPS game captured at 60 FPS and 120 FPS for genuine 60 FPS motion. The GPU and display must sustain the target.
 
+**Frame Warp · Experimental** is an optional checkbox below **Frame generation**. Choose **Custom**, select Adaptive, Smooth, Auto, VFG, RIFE or DLSS generation and tick the box. Xeno keeps the selected generator, reuses its motion analysis and shifts the final image slightly ahead on consistent movement. It applies the same lead to intermediate and real frames, up to a quarter of one output interval or 2.5 ms, whichever is shorter. This changes neither the requested multiplier nor the recording. Untick it to keep just the generator. The checkbox is saved independently and inactive with generation off or original frames only.
+
+**Frame Warp only · Experimental** at the bottom of the list works without interpolation. Try a 1080p60 input on a 120, 180 or 240 Hz display with display sync on. QHD and 4K output can still use your selected upscaler. Leave **Remove duplicate frames** on **Automatic**. Select **Off** to return to standard playback.
+
+Xeno presents the real frame first. During spare refreshes it estimates motion from three recent captures and shifts the already processed image. It checks both motion directions and holds uncertain pixels, protected HUD regions and newly exposed edges. It predicts at most 80% of a content frame or 16.7 ms ahead, whichever is shorter. It skips late predictions and returns to the real image if the input stalls. The mode runs independently of interpolation, VFG and Steady fullscreen cadence. Recordings use the original source.
+
+This video-only experiment cannot see controller input, game depth or the next camera pose used by [NVIDIA Reflex Frame Warp](https://developer.nvidia.com/performance-rendering-tools/reflex). It cannot anticipate the start of a turn or reduce the console's input delay. Sudden stops, scrolling text and overlapping objects can still distort. Try a protected HUD area, or turn the mode off.
+
 **Output → Motion & sync → Remove duplicate frames** works in the preview and fullscreen, even with frame generation off. Recordings keep the source cadence.
 
 | Option | Preview behavior |
@@ -136,7 +157,7 @@ Adaptive interpolation adds one content frame of buffering. For 30 FPS games, NV
 
 **Preview Upscaling → RTX Video Super Resolution** runs the same model when enlarging the preview. **AI Active** appears after successful model evaluation. This mode requires a compatible NVIDIA RTX GPU, driver, and matching GPU files. First use initializes the model and can pause output temporarily. **Normal** uses NVIDIA Image Scaling and **Standard** uses fast scaling. **Performance** uses basic scaling and skips preview sharpening and fullscreen edge smoothing to reduce GPU work. The separate AI Video Super Resolution switch takes priority when enabled. If RTX Video is unavailable, the app falls back to Normal, then Standard.
 
-Keep the matching **gpu** folder beside **XenoCapture.exe**. Xeno checks the expected hashes of its DLSS, VFG and RIFE bridges and their required libraries and models. The standalone package includes the .NET runtime. Effects apply only to preview.
+Keep the matching **gpu** folder beside **XenoCapture.exe**. Xeno checks native code and required models against pinned hashes. Use **GPU setup** for optional DLSS, RTX Video and RIFE files. The standalone package includes the .NET runtime. Effects apply only to preview.
 
 ### Optional NVIDIA Video Effects
 
@@ -144,11 +165,13 @@ On a compatible Windows x64 RTX system, choose **Install VFG** beside the descri
 
 Setup downloads [NVIDIA’s Windows nvidia-vfx 0.2.0.0 package](https://pypi.nvidia.com/nvidia-vfx/) directly from NVIDIA (436 MB). It checks the archive against the pinned SHA-256, extracts the complete package locally and verifies the native libraries before loading. Xeno uses the native SDK 1.3.0.0 libraries without running Python or installing system components. Only an explicit download contacts the package server. Xeno does not request NVIDIA credentials or send captured content.
 
-The per-user install lives in `%LOCALAPPDATA%\Xeno Capture\VideoEffects\1.3.0.0`. The original terms and notices are under `nvidia_vfx-0.2.0.0.dist-info\licenses\packaging` there. Choose **VFG setup** in the same spot to verify the installation. To remove it, close all Xeno instances and remove only that version folder. For a damaged install, move the version folder aside before retrying. Local builds that already include the matching runtime use their own files first.
+The per-user install lives in `%LOCALAPPDATA%\Xeno Capture\VideoEffects\1.3.0.0`. The original terms and notices are under `nvidia_vfx-0.2.0.0.dist-info\licenses\packaging` there. Choose **VFG setup** in the same spot to verify the installation. To remove it, close all Xeno instances and remove only that version folder. For a damaged install, move the version folder aside before retrying. Only the private legacy build can use bundled Video Effects files.
 
 Frame generation adapts its scheduling margin to the measured GPU work and skips expired output phases. On high-refresh displays, Xeno can reduce the multiplier when presentation repeatedly misses its target. The status shows the active rate. Changing generation mode, refresh rate, or the selected upscaler rechecks the rate. Byte-identical capture repeats bypass motion analysis and reuse completed Normal or RTX upscaling output. With standard motion, DLSS and DLAA reset temporal history after a large, widespread brightness jump or a break in capture timestamps.
 
-For capture cards offering **YUY2**, try that format for fine colored text and horizontal lines. Xeno uploads packed 4:2:2 to the GPU, preserving separate color samples for every row. **NV12** uses less input bandwidth and uses full-resolution brightness edges to reduce color bleed between rows. Choose the format that sustains the desired source frame rate. An incompatible negotiation or first frame falls back to Windows RGB conversion.
+Xeno prefers **YUY2** when the card offers it at the default resolution and frame rate. It treats 59.94 and 60 fps as equivalent. Packed 4:2:2 preserves separate color samples for every row, which helps fine colored text and horizontal lines. **NV12** uses less input bandwidth and uses full-resolution brightness edges to reduce color bleed between rows. An incompatible YUY2 or NV12 negotiation or first frame falls back to Windows RGB conversion.
+
+**MJPG** remains selectable for cards that send compressed video over USB. Windows decodes it to RGB without Xeno requesting a hardware transform. This avoids a first-frame failure on the Ripsaw HD. GPU preview and upscaling settings still apply after decoding.
 
 ## Start playing
 
@@ -202,17 +225,21 @@ Video is SDR and 8-bit, with one video input and one mono or stereo audio input.
 
 Use `XenoCapture.exe --render-benchmark <folder> --compare-frames` to compare full scans with duplicate detection on synthetic 1080p and 4K frames. Times are median microseconds per comparison across five batches. A matching center sample always requires full-frame verification. These CPU timings exclude GPU and display latency.
 
-Install .NET SDK 10.0.405 or later and use `./build.ps1 -Standalone`. The framework-dependent option is `./build.ps1` and requires .NET Desktop Runtime 10.0.16 or later. Copy the executable together with its gpu folder. The .NET SDK may download official Windows SDK and .NET runtime packs.
+Install .NET SDK 10.0.405 or later, Visual Studio C++ x64 build tools, a Windows SDK and stable Rust for Windows MSVC. Run `./build.ps1 -Rust -Standalone` for the open package in `artifacts/rust-open-standalone`. The managed reference build uses `./build.ps1 -Standalone`. Omit `-Standalone` for a framework-dependent build requiring .NET Desktop Runtime 10.0.16 or later. These default builds compile the driver bridge without proprietary SDKs. The .NET SDK may download official Windows SDK and .NET runtime packs. Use a fresh output directory when changing package options.
 
-For a source build, use MSVC and the Windows SDK versions configured in `tools/Build-GpuBridge.ps1` and obtain the official [NVIDIA RTX Video SDK v1.1.0](https://developer.nvidia.com/rtx-video-sdk). Before running `build.ps1`, prepare the native files expected by the project:
+### Private legacy GPU build
+
+Only for developers rebuilding older combined packages with `-LegacyGpu`, use MSVC and the Windows SDK versions configured in `tools/Build-GpuBridge.ps1` and obtain the official [NVIDIA RTX Video SDK v1.1.0](https://developer.nvidia.com/rtx-video-sdk). Before running `build.ps1`, prepare the native files expected by the project:
 
 1. Run `./tools/Build-GpuBridge.ps1 -SdkRoot <sdk-directory> -OutputDirectory ./XenoCapture/Native/bin` from the project root to build the bridge. The bridge links the SDK's NGX library and uses NVIDIA's MIT-licensed Optical Flow headers. The NVIDIA driver supplies `nvofapi64.dll`.
 2. Place the SDK's `bin/Windows/x64/rel/nvngx_vsr.dll` and `NVIDIA_RTX_Video_SDK_License.pdf` from the SDK root in `XenoCapture/ThirdParty/RTXVideo`.
 3. For DLSS, review the [NVIDIA SDK terms and source](https://github.com/NVIDIA/DLSS/tree/9981c6350dc58c0ce21f024fd65e31e851c31689). Run `./tools/Build-DlssBridge.ps1 -SdkRoot <unmodified-sdk-root>` with the actual release libraries, including the Git LFS files.
 4. For RIFE, extract Microsoft.ML.OnnxRuntime.DirectML 1.24.4 and Microsoft.AI.DirectML 1.15.4 into a shared staging folder. Keep the ONNX license as LICENSE and DirectML license as LICENSE.txt. Save each package's third-party notices under the names in `tools/Build-RifeBridge.ps1`. Include [Practical-RIFE's license](https://github.com/hzwer/Practical-RIFE/blob/main/LICENSE) as RIFE-LICENSE.txt and the [vs-mlrt models](https://github.com/AmusementClub/vs-mlrt/releases/tag/external-models) under `rife_v2`. Run `./tools/Build-RifeBridge.ps1 -SdkRoot <staging-folder>`. Both scripts build local optional components before publishing.
-5. Run `./tools/Build-VfgBridge.ps1` to compile Xeno’s native bridge. Public builds include only this bridge in `gpu/vfg`. Use a clean publish directory. For local testing with an authorized runtime, the optional `-Runtime <runtime-folder> -Licenses <notices-folder>` arguments stage verified files. Only an explicit `dotnet publish` with `-p:BundleLocalVfx=true` includes those files. Keep this local package private unless you have confirmed redistribution rights.
+5. Run `./tools/Build-VfgBridge.ps1` to compile Xeno’s native bridge. Legacy builds include this bridge in `gpu/vfg`. Use a clean publish directory. For local testing with an authorized runtime, the optional `-Runtime <runtime-folder> -Licenses <notices-folder>` arguments stage verified files. Only an explicit `dotnet publish` with `-p:BundleLocalVfx=true` includes those files. Keep this local package private unless you have confirmed redistribution rights.
 
-For Android USB support, download the [official scrcpy 5.0.1 Windows x64 ZIP](https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1) and pass its path to `./build.ps1 -Standalone -AndroidUsbArchive <zip-path>`. The script verifies the ZIP before staging the `android` folder. Keep that folder next to the executable. Xeno Capture copies the expected files to a per-user session directory, verifies the copies, and makes the directory read-only for the session. Windows system DLLs take priority when the helpers start.
+### Phone support and tests
+
+For Android USB support, download the [official scrcpy 5.0.1 Windows x64 ZIP](https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1) and pass its path to `./build.ps1 -Rust -Standalone -AndroidUsbArchive <zip-path>`. The script verifies the ZIP before staging the `android` folder. Keep that folder next to the executable. Xeno Capture copies the expected files to a per-user session directory, verifies the copies, and makes the directory read-only for the session. Windows system DLLs take priority when the helpers start.
 
 Use `tools/Build-FrameShaders.ps1` to rebuild preview and compute bytecode after shader edits.
 
@@ -227,11 +254,13 @@ The card test requires live HDMI. The synthetic checks use generated video.
 - `XenoCapture.exe --framegen-tests <folder>`: pixel oracles, hardware/software paths, cadence and 2×/3×/4× UI checks.
 - Add `--pan-pixels` to check the two Adaptive 3× images against known motion, reject cuts and ambiguous patterns, and compare protected areas before and after processing. This diagnostic requires NVIDIA hardware flow and RTX Video. Run `--presentation-tests <folder> --benchmark-pan --adaptive-3x` to measure repeats and presentation intervals. Add `--fast-turns` for larger steps, `--restore-hud` for multiple protected areas, or `--dlss-pan --fixed-qhd` to include DLSS.
 - Run `XenoCapture.exe --framegen-tests <folder>` with one of `--dlssg-only`, `--rife-only` or `--extended-motion-only` in a fresh folder per test. The first two require compatible hardware and runtime files. The last exercises live mode changes with synthetic frames.
+- Run `XenoCapture.exe --gpu-setup-tests <fresh-folder>` for isolated negative tests. Add `--archive <original-r8-zip>` for the full import and approval tests or `--test-download` to test the GitHub download. These tests use synthetic data and a diagnostic-only directory. For provider tests add `--gpu-fixture <fresh-folder>\GpuRuntimes` to a diagnostic command. The normal application never reads a diagnostic path.
 - For an offline setup test, place your authorized `nvidia_vfx-0.2.0.0-cp312-abi3-win_amd64.whl` in a fresh test folder and run the public build with `--framegen-tests <folder> --vfx-setup-only`. This checks the dialog, invalid packages, cancellation, VFG and super resolution on a supported RTX GPU. The test installation stays inside that folder.
 - `XenoCapture.exe --upscaling-tests <folder>` checks scaling, DLSS and DLAA on supported GPUs.
 - Add `--smart-tests` to test render-size detection, recovery when native video returns, RTX input pixels and automatic HUD protection. For fullscreen timings, run `--presentation-tests <folder> --benchmark-pan` with `--smart-pan` or `--dlss-pan --fixed-qhd --adaptive-3x --auto-hud`.
 - Use `--double-sr` with the upscaling tests for two-pass and HUD pixel checks. Use `--dlss-timing` for repeated 1440p and 4K motion tests. Add `--serial-phases` to compare the original scheduling and `--check-pixels` for output hashes. Readback changes timing, so measure speed separately.
 - Use `--vfg-flow` with the frame generation tests to compare flow sizes on repeated pairs and verify restoration of the default.
+- Use `--framegen-tests <folder> --warp-pixels` for motion, cut, HUD and combined phase checks. Use `--presentation-tests <folder> --warp-lifecycle` for stall recovery and shutdown. Use `--presentation-tests <folder> --benchmark-pan --frame-warp` to count predicted and real presentations separately. Add `--vfg-3x` or `--adaptive-3x` to exercise the checkbox, `--clock-pan` for uneven delivery or `--warp-ai` for 4K Ultra AI. Warped frames are a subset of submissions, not additional FPS. Choose a fresh folder each time.
 - Add `--temporal-only` for static and moving pixel measurements, `--effects-only` for RTX model output and strength checks, or `--sizes-only` for 1440p pre-scaling and 5K through 8K processing. Run each in a fresh folder.
 - `XenoCapture.exe --presentation-tests <folder> --benchmark-pan` measures 12 seconds of synthetic 1080p60 fullscreen motion after warmup. Add one of `--high-bitrate`, `--streaming`, `--dlss-pan` or `--vfg-2x`. Add `--secondary-display` to use the second monitor. Times measure submissions from Xeno. They exclude physical scanout and controller latency.
 - `XenoCapture.exe --theme-tests <folder>` checks the window controls, multi-monitor fullscreen transitions, minimize and restore, and shutdown from the fullscreen overlay.
@@ -246,6 +275,6 @@ Current AI-filter and pacing evidence is in **AI PREVIEW AND PACING REVIEW.md**;
 
 Xeno Capture's original source code and documentation are licensed under the [MIT License](LICENSE).
 
-NVIDIA components have their own terms. The NVIDIA Image Scaling and Optical Flow headers carry their respective MIT notices. The RTX Video SDK and model are covered by NVIDIA's separate license, included as `gpu/NVIDIA_RTX_Video_SDK_License.pdf` with the build. See [Third-party notices](THIRD-PARTY%20NOTICES.txt).
+NVIDIA components have their own terms. The NVIDIA Image Scaling and Optical Flow headers carry their respective MIT notices. The RTX Video SDK and model are covered by NVIDIA's separate license, shown in GPU setup and installed as `NVIDIA_RTX_Video_SDK_License.pdf` in the optional package. See [Third-party notices](THIRD-PARTY%20NOTICES.txt).
 
 

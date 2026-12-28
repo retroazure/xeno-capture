@@ -1,0 +1,49 @@
+<Window x:Class="XenoCapture.UI.GpuSetupDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="GPU setup" Width="510" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Loaded="CheckInstallation"
+        Background="{DynamicResource WindowBrush}" Foreground="{DynamicResource TextBrush}">
+  <StackPanel Margin="24">
+    <TextBlock Text="Optional GPU features" FontSize="20" FontWeight="SemiBold"/>
+    <TextBlock Margin="0,6,0,16" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"
+               Text="Adds RTX Video, DLSS, DLAA, DLSS Frame Generation and RIFE on supported GPUs. For NVIDIA VFG, use Install VFG under Frame generation."/>
+    <Border Padding="14" Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource LineBrush}"
+            BorderThickness="1" CornerRadius="12">
+      <StackPanel>
+        <TextBlock Text="Xeno Capture  ·  GPU files 0.10.26-r8" FontWeight="SemiBold"/>
+        <TextBlock x:Name="Status" Margin="0,6,0,0" Text="Checking installation…" TextWrapping="Wrap"
+                   Foreground="{DynamicResource Accent}" AutomationProperties.LiveSetting="Polite"/>
+        <ProgressBar x:Name="Transfer" Visibility="Collapsed" Height="6" Margin="0,12,0,2"
+                     Background="{DynamicResource TrackBrush}" Foreground="{DynamicResource Accent}"
+                     AutomationProperties.Name="GPU file download"/>
+      </StackPanel>
+    </Border>
+    <StackPanel x:Name="Offer" Visibility="Collapsed">
+      <TextBlock Margin="0,14,0,0" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"
+                 Text="Choose the gpu folder from a previous Xeno build, or download the r8 release from GitHub. Xeno verifies and extracts only the required GPU files. Allow 450 MB of free space during setup."/>
+      <TextBlock Margin="0,8,0,0" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"
+                 Text="GitHub receives your download request. Import works offline. You can review the licenses before installing for this Windows account."/>
+    </StackPanel>
+    <StackPanel x:Name="Review" Visibility="Collapsed">
+      <TextBlock Margin="0,14,0,0" TextWrapping="Wrap" Foreground="{DynamicResource Muted}"
+                 Text="These components have separate licenses. DirectML may send usage data to Microsoft. Close to discard these files or accept to install. Standard playback works without them."/>
+      <WrapPanel Margin="0,12,0,0">
+        <Button Content="DLSS terms" Click="OpenTerms" Tag="NVIDIA_DLSS_LICENSE.txt"/>
+        <Button Content="RTX Video terms" Click="OpenTerms" Tag="NVIDIA_RTX_Video_SDK_License.pdf" Margin="6,0"/>
+        <Button Content="DirectML terms" Click="OpenTerms" Tag="rife/DirectML-LICENSE.txt"/>
+      </WrapPanel>
+      <CheckBox x:Name="Consent" Margin="0,14,0,0" Content="I accept the terms and have permission to use these files."/>
+    </StackPanel>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0">
+      <Button x:Name="CloseAction" IsCancel="True" Content="Close"/>
+      <Button Content="Import folder…" Click="Import" Margin="8,0,0,0"
+              Visibility="{Binding Visibility, ElementName=Offer}"/>
+      <Button x:Name="Download" Content="Download · 189 MB" Style="{StaticResource PrimaryButton}"
+              Visibility="{Binding Visibility, ElementName=Offer}" Click="DownloadFiles" Margin="8,0,0,0"/>
+      <Button x:Name="Install" Content="Install" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0"
+              IsEnabled="{Binding IsChecked, ElementName=Consent}" Visibility="{Binding Visibility, ElementName=Review}"
+              Click="ActivateFiles"/>
+    </StackPanel>
+  </StackPanel>
+</Window>

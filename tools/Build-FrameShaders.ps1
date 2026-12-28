@@ -18,6 +18,11 @@ foreach ($shader in @(
     & $Compiler /nologo /T $shader.Profile /E $shader.Entry /O3 @defines /Fo (Join-Path $shaderDirectory ($shader.Name + '.cso')) (Join-Path $shaderDirectory 'Preview.hlsl')
     if ($LASTEXITCODE -ne 0) { throw ('Shader compilation failed: ' + $shader.Name) }
 }
+foreach ($suffix in @('', 'Ai')) {
+    $defines = if ($suffix) { @('/D', 'AI_RESAMPLING=1') } else { @() }
+    & $Compiler /nologo /T ps_5_0 /E Warp /O3 @defines /Fo (Join-Path $shaderDirectory ("FrameWarp$suffix.cso")) (Join-Path $shaderDirectory 'FrameWarp.hlsl')
+    if ($LASTEXITCODE -ne 0) { throw "Frame warp shader compilation failed: $suffix" }
+}
 & $Compiler /nologo /T ps_4_0 /E Scale /O3 /Fo (Join-Path $shaderDirectory 'RecordingScale.cso') (Join-Path $shaderDirectory 'RecordingScale.hlsl')
 if ($LASTEXITCODE -ne 0) { throw 'Recording scale shader compilation failed.' }
 Get-ChildItem -LiteralPath $shaderDirectory -File | Where-Object Name -ne 'SHA256SUMS.txt' | ForEach-Object { $_.Name + ' ' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash } | Set-Content -LiteralPath (Join-Path $shaderDirectory 'SHA256SUMS.txt')

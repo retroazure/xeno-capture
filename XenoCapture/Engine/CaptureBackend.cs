@@ -15,6 +15,10 @@ internal interface ICaptureBackend : IDisposable
     void Shutdown();
 }
 
+// Shared with xeno_open_reader. The RGB modes differ only in whether
+// Media Foundation may insert hardware transforms into the reader.
+internal enum ReaderProcessing { Native = 0, HardwareRgb = 1, CompatibleRgb = 2 }
+
 // The capture worker owns all native reader and source operations.
 // Cancellation wakes its managed wait even when the device has no HDMI signal.
 internal sealed class MediaCaptureBackend(CaptureDevice device, VideoMode? mode, bool nativeVideo, Action<string> progress) : ICaptureBackend
@@ -57,11 +61,32 @@ internal sealed class MediaCaptureBackend(CaptureDevice device, VideoMode? mode,
     void ConfigureReader(Com opened, bool useNative)
     {
         captureCancellation.ThrowIfCancellationRequested();
-        using var attrs = Native.Attributes(); attrs.U32(Keys.LowLatency, 1); attrs.U32(Keys.ReaderDoesNotShutdownSource, 1);
+        // Some UVC devices accept hardware MJPG-to-RGB negotiation, then
+        // fail the first read. Keep MJPG as the input and let Windows
+        // decode to RGB without requesting a hardware transform.
+        var processing = device.Audio || useNative ? ReaderProcessing.Native
+            : mode?.Subtype == Keys.Mjpg ? ReaderProcessing.CompatibleRgb : ReaderProcessing.HardwareRgb;
         callback = new SourceReaderCallback(captureCancellation);
-        callback.Attach(attrs);
         Layout = !useNative ? PixelLayout.Bgr32 : mode!.Subtype == Keys.Yuy2 ? PixelLayout.Yuy2 : PixelLayout.Nv12;
-        if (!device.Audio && !useNative) { attrs.U32(Keys.AdvancedProcessing, 1); attrs.U32(Keys.Hardware, 1); }
+#if XENO_RUST
+        progress("creating source reader");
+        reader = callback.Open(opened, processing);
+        captureCancellation.ThrowIfCancellationRequested();
+        int index = !device.Audio && mode != null ? checked((int)mode.Index) : -1;
+        if (index >= 0) progress("selecting native format");
+        int selected = RustCore.xeno_select_stream(reader.P, Stream, index);
+        if (selected == 1) throw new InvalidOperationException("This capture format is no longer available.");
+        Native.Hr(selected);
+        if (!useNative)
+        {
+            progress("setting output format");
+            Native.Hr(RustCore.xeno_convert(reader.P, Stream));
+        }
+#else
+        using var attrs = Native.Attributes(); attrs.U32(Keys.LowLatency, 1); attrs.U32(Keys.ReaderDoesNotShutdownSource, 1);
+        callback.Attach(attrs);
+        if (processing != ReaderProcessing.Native) attrs.U32(Keys.AdvancedProcessing, 1);
+        if (processing == ReaderProcessing.HardwareRgb) attrs.U32(Keys.Hardware, 1);
         progress("creating source reader"); reader = Native.Reader(opened, attrs);
         captureCancellation.ThrowIfCancellationRequested();
         Native.Select(reader, Keys.AllStreams, false); Native.Select(reader, Stream, true);
@@ -79,11 +104,37 @@ internal sealed class MediaCaptureBackend(CaptureDevice device, VideoMode? mode,
             progress("setting output format");
             Native.SetType(reader, Stream, requested);
         }
+#endif
         UpdateMediaFormat(reader, false);
         captureCancellation.ThrowIfCancellationRequested();
     }
     void UpdateMediaFormat(Com input, bool refresh)
     {
+#if XENO_RUST
+        int status = RustCore.xeno_format(input.P, Stream, Layout, out var actual);
+        Native.Hr(status);
+        if (status == 1) throw new InvalidOperationException("Select a 44.1 or 48 kHz mono/stereo input in Windows sound settings.");
+        if (status == 2) throw new InvalidOperationException("Invalid negotiated frame dimensions.");
+        if (device.Audio)
+        {
+            if (refresh && (actual.SampleRate != AudioRate || actual.Channels != AudioChannels))
+                throw new InvalidOperationException("The audio input changed format. Reconnect to apply its new format.");
+            AudioRate = actual.SampleRate;
+            AudioChannels = actual.Channels;
+            return;
+        }
+        if (refresh && (status == 3 || actual.Width != width || actual.Height != height) && status != 4)
+            throw new InvalidOperationException("The HDMI input changed resolution or pixel format. Reconnect to select its new format.");
+        if (status != 0 && Layout != PixelLayout.Bgr32) throw new NativeVideoBufferException();
+        if (status != 0) throw new InvalidOperationException("The capture device returned an unsupported output format.");
+        width = actual.Width;
+        height = actual.Height;
+        stride = actual.Stride;
+        videoRate = new(actual.Numerator, actual.Denominator);
+        if (!videoRate.IsValid && mode != null) videoRate = new(mode.Numerator, mode.Denominator);
+        fullRange = actual.FullRange != 0;
+        bt601 = actual.Bt601 != 0;
+#else
         using var actual = Native.MediaType(input, Stream, 0, true) ?? throw new InvalidOperationException("No media format was negotiated.");
         var subtype = actual.Guid(Keys.Subtype);
         if (device.Audio)
@@ -117,6 +168,7 @@ internal sealed class MediaCaptureBackend(CaptureDevice device, VideoMode? mode,
             fullRange = actual.U32(Keys.NominalRange) == 1;
             bt601 = actual.Get32(Keys.YuvMatrix, width < 1280 ? 2u : 1u) == 2;
         }
+#endif
     }
     public Packet? Read()
     {
@@ -136,12 +188,20 @@ internal sealed class MediaCaptureBackend(CaptureDevice device, VideoMode? mode,
         if ((flags & (ReadError | EndOfStream)) != 0) throw new InvalidOperationException("The capture device disconnected or stopped sending data.");
         if ((flags & MediaTypeChanged) != 0) UpdateMediaFormat(input, true);
         if (sample == null) return null;
+#if XENO_RUST
+        Native.Hr(RustCore.xeno_lock_sample(sample.P, out var view));
+        nint data = view.Data;
+        uint length = view.Length;
+#else
         nint bp; Native.Hr(((delegate* unmanaged[Stdcall]<nint, nint*, int>)sample.Slot(41))(sample.P, &bp)); using var buffer = new Com(bp);
         nint data; uint max, length; Native.Hr(((delegate* unmanaged[Stdcall]<nint, nint*, uint*, uint*, int>)buffer.Slot(3))(bp, &data, &max, &length));
+#endif
         Packet? packet = null;
         try
         {
+#if !XENO_RUST
             if (length > max || (length != 0 && data == 0)) throw new InvalidOperationException("The capture driver returned an invalid buffer length.");
+#endif
             if (device.Audio)
             {
                 if (length == 0 || length > 4 * 1024 * 1024 || length % (AudioChannels * 2) != 0) return null;
@@ -156,10 +216,16 @@ internal sealed class MediaCaptureBackend(CaptureDevice device, VideoMode? mode,
                     throw new InvalidOperationException("Invalid video buffer from the capture driver.");
                 }
                 packet = new(copy.Length, false, width, height, Layout) { FullRange = fullRange, Bt601 = bt601 };
+#if XENO_RUST
+                fixed (byte* destination = packet.Bytes)
+                    if (RustCore.xeno_copy(copy, data, length, destination, packet.Length) == 0)
+                        throw new InvalidOperationException("The capture plane is incomplete.");
+#else
                 if (copy.Pitch == copy.RowBytes) Marshal.Copy(data, packet.Bytes, 0, copy.Length);
                 else
                     for (int row = 0; row < copy.Rows; row++)
                         Marshal.Copy(checked(data + (nint)copy.RowOffset(row)), packet.Bytes, row * copy.RowBytes, copy.RowBytes);
+#endif
                 packet.Duration = videoRate.IsValid ? videoRate.Duration : 333_333;
                 packet.VideoRate = videoRate;
             }
@@ -176,7 +242,11 @@ internal sealed class MediaCaptureBackend(CaptureDevice device, VideoMode? mode,
             return packet;
         }
         catch { packet?.Dispose(); throw; }
+#if XENO_RUST
+        finally { RustCore.xeno_unlock_sample(ref view); }
+#else
         finally { buffer.Call(4); }
+#endif
     }
     internal readonly record struct VideoCopyLayout(int RowBytes, int Rows, int Pitch)
     {
@@ -190,6 +260,9 @@ internal sealed class MediaCaptureBackend(CaptureDevice device, VideoMode? mode,
 
         internal static bool TryCreate(PixelLayout layout, int width, int height, int stride, uint length, out VideoCopyLayout copy)
         {
+#if XENO_RUST
+            return RustCore.xeno_plane(layout, width, height, stride, length, out copy) != 0;
+#else
             copy = default;
             bool nv12 = layout == PixelLayout.Nv12;
             if (width is < 1 or > 7680 || height is < 1 or > 4320 || !layout.ValidSize(width, height))
@@ -205,6 +278,7 @@ internal sealed class MediaCaptureBackend(CaptureDevice device, VideoMode? mode,
 
             copy = new(rowBytes, rows, pitch);
             return true;
+#endif
         }
     }
 

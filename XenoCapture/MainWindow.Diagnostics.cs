@@ -94,9 +94,15 @@ public partial class MainWindow
         diagnosticCpuRecordingResize = useCpu;
     }
     internal Task DiagnosticRecord(string directory) { folder = directory; return StartOrStopRecording(); }
+    protected override void OnClosed(EventArgs e)
+    {
+        try { base.OnClosed(e); }
+        finally { diagnosticClosed.TrySetResult(); }
+    }
+
     internal Task DiagnosticClose()
     {
-        if (!diagnosticClosed.Task.IsCompleted) { Closed += (_, _) => diagnosticClosed.TrySetResult(); Close(); }
+        if (!closing && !diagnosticClosed.Task.IsCompleted) Close();
         return diagnosticClosed.Task;
     }
     internal string DiagnosticStatus => Status.Text;
@@ -121,13 +127,31 @@ public partial class MainWindow
         {
             foreach (var mode in FrameGenerationPolicy.Choices.ToArray())
             {
-                window.ApplyPreferences(window.CurrentPreferences() with { Interpolation = (int)mode, MotionQuality = 4,
+                window.ApplyPreferences(window.CurrentPreferences() with { Interpolation = (int)mode, MotionQuality = 4, WarpWithGeneration = true,
                     Upscaling = (int)PreviewUpscaler.Dlss, DlssScalingMotion = 2, DlssGenerationMotion = 1 });
                 if (window.SelectedFrameGeneration != mode || window.CurrentPreferences().Interpolation != (int)mode
                     || window.CurrentPreferences().DlssScalingMotion != 2 || window.CurrentPreferences().DlssGenerationMotion != 1
                     || window.embeddedPreview.MotionQuality != MotionQuality.HighMedium || window.SelectedUpscaler != PreviewUpscaler.Dlss)
                     throw new InvalidOperationException("Motion or DLSS preference failed to load.");
+                bool combined = mode is not (FrameGenerationMode.Off or FrameGenerationMode.FrameWarp);
+                if (!window.CurrentPreferences().WarpWithGeneration || window.embeddedPreview.WarpWithGeneration != combined ||
+                    (window.FrameWarpToggle.Visibility == Visibility.Visible) != combined)
+                    throw new InvalidOperationException($"Unexpected Frame Warp availability for {mode}.");
             }
+            window.DiagnosticSelectFrameGeneration(FrameGenerationMode.Vfg3x);
+            window.DuplicateFrames.SelectedIndex = (int)DuplicateMode.OriginalsOnly;
+            if (window.embeddedPreview.WarpWithGeneration || window.FrameWarpToggle.Visibility == Visibility.Visible)
+                throw new InvalidOperationException("Original frames only kept Frame Warp active.");
+            window.DuplicateFrames.SelectedIndex = (int)DuplicateMode.Automatic;
+            window.PlaybackProfile.SelectedIndex = (int)PlaybackMode.Instant;
+            if (window.embeddedPreview.WarpWithGeneration) throw new InvalidOperationException("Instant kept Frame Warp active.");
+            window.PlaybackProfile.SelectedIndex = (int)PlaybackMode.Custom;
+            if (!window.embeddedPreview.WarpWithGeneration || window.SelectedFrameGeneration != FrameGenerationMode.Vfg3x)
+                throw new InvalidOperationException("Custom did not restore VFG and Frame Warp together.");
+            window.FrameWarpToggle.IsChecked = false;
+            if (window.embeddedPreview.WarpWithGeneration || window.CurrentPreferences().WarpWithGeneration ||
+                window.embeddedPreview.FrameGeneration != FrameGenerationMode.Vfg3x)
+                throw new InvalidOperationException("Changing Frame Warp changed the generator.");
             window.ApplyPreferences(window.CurrentPreferences() with { Interpolation = 7, MotionQuality = 99 });
             if (window.SelectedFrameGeneration != FrameGenerationMode.Off || window.SelectedMotionQuality != MotionQuality.Auto)
                 throw new InvalidOperationException("Obsolete motion settings enabled a new feature.");
@@ -185,6 +209,7 @@ public partial class MainWindow
             main.UpdateLayout();
             Require(originalSettings == main.DiagnosticSettingsJson, "Expanding controls changed playback settings.");
             main.PreviewFrameGeneration.SelectedIndex = 1;
+            main.FrameWarpToggle.IsChecked = true;
             main.DuplicateFrames.SelectedIndex = (int)DuplicateMode.HalfRate;
             string custom = main.DiagnosticSettingsJson;
             foreach (var profile in new[] { PlaybackMode.Instant, PlaybackMode.Balanced, PlaybackMode.Smooth })
@@ -338,7 +363,6 @@ public partial class MainWindow
             SendDiagnosticWindowMessage(host.Handle, 0x0200, 0, (nint)((3 << 16) | x));
             var panel = window.DiagnosticExitButton?.Parent as System.Windows.Controls.StackPanel;
             Require(panel?.Children.Count == 3, "Missing fullscreen close button.");
-            main.Closed += (_, _) => main.diagnosticClosed.TrySetResult();
             ((System.Windows.Controls.Button)panel!.Children[2]).RaiseEvent(
                 new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             await main.diagnosticClosed.Task.WaitAsync(TimeSpan.FromSeconds(10));

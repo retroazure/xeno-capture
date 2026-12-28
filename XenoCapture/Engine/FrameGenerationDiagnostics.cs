@@ -19,6 +19,11 @@ internal static class FrameGenerationDiagnostics
     public static async Task Run(string folder, bool soak = false)
     {
         Directory.CreateDirectory(folder);
+        if (Environment.GetCommandLineArgs().Contains("--warp-pixels"))
+        {
+            await Task.Run(() => CheckFrameWarp(folder));
+            return;
+        }
         if (Environment.GetCommandLineArgs().Contains("--vfx-setup-only"))
         {
             await CheckVfxSetup(folder);
@@ -269,6 +274,29 @@ internal static class FrameGenerationDiagnostics
         var image = renderer.Readback();
         Require(Error(image, center.Bytes, 1920, 1080) < Error(image, a.Bytes, 1920, 1080) * .85,
             "VFG used stale input after a layout change.");
+        if (renderer.HardwareOpticalFlowActive)
+        {
+            renderer.ResetForLayout(FrameGenerationMode.Vfg2x);
+            renderer.Repair = FrameRepair.Refine;
+            for (int i = 0; i < 3; i++)
+            {
+                using var input = Pattern(i * 24, 1920, 1080);
+                input.Duration = 166_667;
+                input.Time = b.Time + (i + 1) * input.Duration;
+                Require(renderer.PrepareInterpolation(input, checkPan: true, warpMultiplier: 2), "VFG pan preparation failed.");
+            }
+            Require(renderer.VerifiedPan == new CameraPan(24, 0), "Expected a verified pan with VFG.");
+            var combined = renderer.RenderIntermediate(1, 2, 0, PreviewUpscaler.Standard);
+            Require(combined.FromVfg && combined.Warped && renderer.VfgSessionCreations == sessions,
+                "VFG and warp did not share the original provider session.");
+            using var target = Pattern(39, 1920, 1080);
+            using var midpoint = Pattern(36, 1920, 1080);
+            var output = renderer.Readback();
+            double error = Error(output, target.Bytes, 1920, 1080);
+            double unshifted = Error(output, midpoint.Bytes, 1920, 1080);
+            Require(error < unshifted * .5, $"VFG warp missed expected motion ({error:F2} vs {unshifted:F2}).");
+            report["verifiedPanWithWarp"] = new { error, unshifted };
+        }
         report["layoutReuse"] = "PASS";
         report["result"] = "PASS";
         File.WriteAllText(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(report));
@@ -974,15 +1002,71 @@ internal static class FrameGenerationDiagnostics
             for(int multiplier=2;multiplier<=4;multiplier++)
             {
                 if(!FrameGenerationPolicy.CanGenerate(166667,refresh,width,height,multiplier)){checks[$"highRate60x{multiplier}"]="not exercised: display refresh below target";continue;}
-                main.DiagnosticSelectFrameGeneration((FrameGenerationMode)(multiplier-1));await Wait(()=>host.FrameGenerationActive);await Task.Delay(multiplier == 4 ? 1600 : 700);
-                long shown=0,generated=0,input=source.Frames;var submissions=new List<double>();var presentationTimes=new List<long>();
-                void Count(PresentedFrame f){Interlocked.Increment(ref shown);if(f.Kind==PresentationKind.Interpolated)Interlocked.Increment(ref generated);lock(submissions){submissions.Add(host.LastSubmissionMs);presentationTimes.Add(Clock.Now);}}
-                host.FramePresented+=Count;var timer=Stopwatch.StartNew();try{await Task.Delay(2500);}finally{host.FramePresented-=Count;}
-                double seconds=timer.Elapsed.TotalSeconds,output=shown/seconds,synthetic=generated/seconds;
-                double[] costs;long[] ticks;lock(submissions){costs=submissions.ToArray();ticks=presentationTimes.ToArray();}Array.Sort(costs);
-                var gaps=new double[Math.Max(0,ticks.Length-1)];for(int i=0;i<gaps.Length;i++)gaps[i]=(ticks[i+1]-ticks[i])/10000.0;Array.Sort(gaps);
+                main.DiagnosticSelectFrameGeneration((FrameGenerationMode)(multiplier - 1));
+                await Wait(() => host.FrameGenerationActive);
+                var samples = new List<(long Time, double Cost, int Factor, PresentationKind Kind)>(1100);
+                long started = Clock.Now;
+                void Count(PresentedFrame frame)
+                {
+                    lock (samples)
+                        samples.Add((Clock.Now, host.LastSubmissionMs, host.EffectiveFrameGenerationMultiplier, frame.Kind));
+                }
+                var displayed = new List<(long Time, uint Present, uint Refresh)>(1100);
+                void Displayed(uint present, uint vsync)
+                {
+                    lock (samples)
+                        if (displayed.Count == 0 || displayed[^1].Present != present)
+                            displayed.Add((Clock.Now, present, vsync));
+                }
+                long from, until, input, received;
+                host.DiagnosticDisplayFrame += Displayed;
+                host.FramePresented += Count;
+                try
+                {
+                    await Task.Delay(multiplier == 4 ? 1600 : 700);
+                    from = Clock.Now;
+                    input = source.Frames;
+                    await Task.Delay(2500);
+                    until = Clock.Now;
+                    received = source.Frames - input;
+                }
+                finally
+                {
+                    host.FramePresented -= Count;
+                    host.DiagnosticDisplayFrame -= Displayed;
+                }
                 int effective = host.EffectiveFrameGenerationMultiplier;
-                checks[$"highRate60x{multiplier}"]=new{effectiveMultiplier=effective,presentationGapP95Ms=gaps.Length==0?0:gaps[(int)((gaps.Length-1)*.95)],presentationGapP99Ms=gaps.Length==0?0:gaps[(int)((gaps.Length-1)*.99)],drawSubmissionP95Ms=costs.Length==0?0:costs[(int)((costs.Length-1)*.95)],captureFps=(source.Frames-input)/seconds,outputFps=output,generatedFps=synthetic,status=host.FrameGenerationStatus};
+                (long Time, double Cost, int Factor, PresentationKind Kind)[] all;
+                (long Time, uint Present, uint Refresh)[] visible;
+                lock (samples)
+                {
+                    all = samples.ToArray();
+                    visible = displayed.Where(s => s.Time >= from && s.Time < until).ToArray();
+                }
+                var measured = all.Where(s => s.Time >= from && s.Time < until).ToArray();
+                double seconds = (until - from) / 10_000_000.0;
+                double output = measured.Length / seconds;
+                double synthetic = measured.Count(s => s.Kind == PresentationKind.Interpolated) / seconds;
+                var costs = measured.Select(s => s.Cost).Order().ToArray();
+                var gaps = measured.Zip(measured.Skip(1), (a, b) => (b.Time - a.Time) / 10000.0).Order().ToArray();
+                var changes = all.Where((s, i) => i == 0 || all[i - 1].Factor != s.Factor)
+                    .Select(s => new { atMs = (s.Time - started) / 10000.0, s.Factor }).ToArray();
+                static double Percentile(double[] sorted, double p) =>
+                    sorted.Length == 0 ? 0 : sorted[(int)((sorted.Length - 1) * p)];
+                checks[$"highRate60x{multiplier}"] = new
+                {
+                    effectiveMultiplier = effective,
+                    measurementStartMs = (from - started) / 10000.0, changes,
+                    observedPresents = visible.Length,
+                    observedRefreshGaps = visible.Zip(visible.Skip(1), (a, b) => unchecked(b.Refresh - a.Refresh))
+                        .GroupBy(step => step).ToDictionary(group => group.Key, group => group.Count()),
+                    framesByFactor = measured.GroupBy(s => s.Factor).ToDictionary(group => group.Key, group => group.Count()),
+                    presentationGapP95Ms = Percentile(gaps, .95), presentationGapP99Ms = Percentile(gaps, .99),
+                    maxGapMs = Percentile(gaps, 1), drawSubmissionP95Ms = Percentile(costs, .95),
+                    captureFps = received / seconds, outputFps = output, generatedFps = synthetic,
+                    repeats = measured.Count(s => s.Kind == PresentationKind.Repeated),
+                    status = host.FrameGenerationStatus
+                };
                 File.WriteAllText(Path.Combine(folder,"high-rate-stage.json"),JsonSerializer.Serialize(checks,new JsonSerializerOptions{WriteIndented=true}));
                 int expectedFallback = FrameGenerationPolicy.HighRateFallbackMultiplier(166_667, refresh, host.SmoothSourcePacing);
                 Require(effective == multiplier || (multiplier == 4 && effective == expectedFallback && host.FrameGenerationStatus.Contains("4× limited by presentation", StringComparison.Ordinal)),
@@ -1098,6 +1182,116 @@ internal static class FrameGenerationDiagnostics
         for (int channel = 0; channel < 3; channel++) { sum += Math.Abs(image[(y * width + x) * 4 + channel] - expected[(y * width + x) * 4 + channel]); count++; }
         return sum / (double)count;
     }
+    static void CheckFrameWarp(string folder)
+    {
+        using var apartment = new Apartment();
+        const long period = 166_667;
+        Require(FrameWarpTiming.Interval(period, 60) == 0 && FrameWarpTiming.Interval(period, 180) == 55_556 &&
+            FrameWarpTiming.Interval(166_833, 239.76) == 41_708 && FrameWarpTiming.Interval(period, 500) == 41_667,
+            "Warp target did not respect the display and source clocks.");
+        using var renderer = new D3DPreview(0, 640, 360);
+        long time = 0;
+        bool Feed(int shift, int vertical = 0, bool cut = false)
+        {
+            using var frame = Pattern(shift);
+            frame.Duration = period;
+            frame.Time = time += period;
+            if (vertical > 0) Array.Copy(frame.Bytes, 0, frame.Bytes, 640 * vertical * 4, 640 * (360 - vertical) * 4);
+            if (cut) Array.Fill(frame.Bytes, (byte)245, 0, frame.Length);
+            Require(renderer.CachePredictionSource(frame, period, false, warp: true), renderer.FrameGenerationFailure ?? "Warp cache failure.");
+            renderer.RenderCachedFrame(0, PreviewUpscaler.Standard, retainForWarp: true);
+            if (!renderer.BeginFrameWarp(frame)) return false;
+            renderer.Readback(); // Drain the analysis queue in the pixel test only.
+            return renderer.FrameWarpReady() == true;
+        }
+        Require(!Feed(0) && !Feed(12) && Feed(24), "Warp did not require two matching motion estimates.");
+        var source = renderer.Readback();
+        using var truth = Pattern(30);
+        var shown = renderer.RenderFrameWarp(period / 2, period / 2, FrameRepair.AutoHud);
+        Require(shown.Kind == PresentationKind.Predicted && shown.Time == time + period / 2, "Wrong warp time.");
+        var image = renderer.Readback();
+        double held = Error(source, truth.Bytes), warped = Error(image, truth.Bytes);
+        Require(warped < held * .25, $"Pan warp error {warped:F2} vs hold {held:F2}.");
+        for (int y = 30; y < 68; y++)
+        for (int x = 40; x < 200; x++)
+            Require(image[(y * 640 + x) * 4] == source[(y * 640 + x) * 4], "Static HUD moved.");
+        renderer.RenderFrameWarp(period * 2, period / 2, FrameRepair.HudCenter);
+        var protectedImage = renderer.Readback();
+        int center = (180 * 640 + 300) * 4;
+        Require(protectedImage.AsSpan(center, 160).SequenceEqual(source.AsSpan(center, 160)), "Protected HUD moved.");
+        renderer.RedrawFullscreenMotion();
+        Require(renderer.Readback().AsSpan().SequenceEqual(source), "Prediction contaminated the prepared source.");
+        Require(!Feed(12) && !Feed(12) && !Feed(0, cut: true), "Extrapolated a reversal, still or cut.");
+        renderer.ResetInterpolation();
+        Require(!Feed(0) && !Feed(4, 2) && Feed(8, 4), "No bidirectional motion on diagonal movement.");
+        using var diagonal = Pattern(10);
+        Array.Copy(diagonal.Bytes, 0, diagonal.Bytes, 640 * 5 * 4, 640 * 355 * 4);
+        double diagonalHeld = Error(renderer.Readback(), diagonal.Bytes);
+        renderer.RenderFrameWarp(period / 2, period / 2, FrameRepair.None);
+        double diagonalError = Error(renderer.Readback(), diagonal.Bytes);
+        Require(diagonalError < diagonalHeld * .8, $"Diagonal warp error {diagonalError:F2} vs hold {diagonalHeld:F2}.");
+        time += period * 2;
+        Require(!Feed(12, 6), "Warp history crossed a missing frame.");
+        var combined = CheckCombinedWarp(renderer, period);
+        File.WriteAllText(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(new
+            { result = "PASS", held, warped, diagonalHeld, diagonalError, combined }));
+    }
+
+    static object CheckCombinedWarp(D3DPreview renderer, long period)
+    {
+        renderer.ResetInterpolation();
+        long time = 0;
+        void Pair(int shift, int factor = 3)
+        {
+            using var input = Pattern(shift);
+            input.Duration = period;
+            input.Time = time += period;
+            Require(renderer.PrepareInterpolation(input, cappedGame: true, checkPan: true, warpMultiplier: factor),
+                renderer.FrameGenerationFailure ?? "Combined warp preparation failed.");
+        }
+        Pair(0);
+        Pair(12);
+        Require(!renderer.PairWarpActive, "Combined warp used a single motion estimate.");
+        Pair(24);
+        if (!renderer.HardwareOpticalFlowActive) return new { verifiedPan = "requires hardware flow" };
+        Require(renderer.PairWarpActive, "Combined warp missed a steady pan.");
+        var errors = new List<double>();
+        for (int step = 1; step <= 3; step++)
+        {
+            if (step < 3)
+            {
+                var shown = renderer.RenderIntermediate(step, 3, 0, PreviewUpscaler.Standard);
+                Require(shown.Warped && !shown.FromVfg && shown.Kind == PresentationKind.Interpolated &&
+                    shown.Time == time - period + period * step / 3, "Warp changed the phase schedule.");
+            }
+            else renderer.RenderCachedFrame(0, PreviewUpscaler.Standard, pairEndpoint: true);
+            using var expected = Pattern(12 + step * 4 + 1);
+            var actual = renderer.Readback();
+            errors.Add(Error(actual, expected.Bytes));
+            Require(errors[^1] < .4, $"Incorrect phase {step} warp, error {errors[^1]:F3}.");
+            for (int y = 30; y < 68; y++)
+                Require(actual.AsSpan((y * 640 + 40) * 4, 160 * 4).SequenceEqual(
+                    expected.Bytes.AsSpan((y * 640 + 40) * 4, 160 * 4)), "Combined warp moved HUD pixels.");
+        }
+        Pair(12);
+        Require(!renderer.PairWarpActive, "Combined warp extrapolated a reversal.");
+        Pair(0, 0);
+        Require(!renderer.PairWarpActive, "Combined warp survived disable.");
+        Pair(-12);
+        Require(!renderer.PairWarpActive, "Re-enabled warp reused stale history.");
+        renderer.ResetInterpolation();
+        for (int i = 0; i <= 4; i++)
+        {
+            using var frame = Pattern(12 * (i / 2));
+            frame.Duration = period;
+            frame.Time = time += period;
+            Require(renderer.PrepareInterpolation(frame, period * 2, cappedGame: true, checkPan: true, warpMultiplier: 2)
+                && renderer.FrameWasDuplicate == (i % 2 == 1) && renderer.PairWarpActive == (i == 4),
+                $"30-in-60 motion history failed at input {i}.");
+        }
+        return new { phaseErrors = errors, halfRate = true };
+    }
+
     static void CheckPanPixels(string folder)
     {
         using var apartment = new Apartment();

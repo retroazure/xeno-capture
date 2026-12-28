@@ -1,7 +1,6 @@
 using System;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 
@@ -16,8 +15,11 @@ internal sealed unsafe partial class D3DPreview
             int width, int height, int multiplier, int scale, out nint session);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         internal delegate int Step(nint session, nint earlier, nint later, nint output, int phase);
-        internal static readonly Lazy<RifeApi> Instance = new(() => new());
-        internal static readonly string Folder = Path.Combine(AppContext.BaseDirectory, "gpu", "rife");
+        static RifeApi? instance;
+        static object? sync;
+        internal static RifeApi Instance => System.Threading.LazyInitializer.EnsureInitialized(
+            ref instance, ref sync, static () => new RifeApi());
+        internal readonly string Folder;
         internal readonly Create Start;
         internal readonly Step Generate;
         internal readonly GpuSdk.Destroy Destroy;
@@ -25,10 +27,9 @@ internal sealed unsafe partial class D3DPreview
 
         RifeApi()
         {
+            Folder = Path.Combine(GpuRuntime.Folder, "rife");
             var assembly = typeof(RifeApi).Assembly;
-            string hash = assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
-                .FirstOrDefault(a => a.Key == "XenoRifeBridgeSha256")?.Value
-                ?? throw new InvalidDataException("This build does not include RIFE.");
+            string hash = GpuRuntime.BridgeHash("rife/XenoRifeBridge.dll");
             nint Load(string name, string expected)
             {
                 string path = Path.Combine(Folder, name);
@@ -59,11 +60,11 @@ internal sealed unsafe partial class D3DPreview
     {
         using var owner = new Com(retained);
         using var apartment = new Apartment();
-        var api = RifeApi.Instance.Value;
+        var api = RifeApi.Instance;
         var (name, hash) = factor == 2
             ? ("rife_v4.26.onnx", "AF25762DFEC02A4BBB949DECEA63988B01FA56C46C0FF9DC66AC8E2F12CBB661")
             : ("rife_v4.22_lite.onnx", "2A1ECA144923E6F5D9B10C07F8355883361AE378D67539E50BBA1616EFFAA0CC");
-        string model = Path.Combine(RifeApi.Folder, name);
+        string model = Path.Combine(api.Folder, name);
         using var verified = GpuSdk.OpenVerifiedDll(model, hash);
         Native.Hr(api.Start(owner.P, api.DirectMl, api.Runtime, model, w, h, factor, scale, out var session));
         return session;
@@ -99,7 +100,7 @@ internal sealed unsafe partial class D3DPreview
             }
             ClearPixelInputs();
             ClearComputeBindings();
-            Native.Hr(RifeApi.Instance.Value.Generate(rifeSession, frameRgb[framePrevious]!.Texture.P,
+            Native.Hr(RifeApi.Instance.Generate(rifeSession, frameRgb[framePrevious]!.Texture.P,
                 frameRgb[frameCurrent]!.Texture.P, rifeEstimate!.Texture.P, step));
             ResolveNeuralDetail(rifeEstimate, step, multiplier);
             RifeEvaluations++;
@@ -110,7 +111,7 @@ internal sealed unsafe partial class D3DPreview
         {
             ReleaseRife();
             Native.Hr(GetDeviceRemovalReason());
-            RifeFailure = $"RIFE unavailable (0x{ex.HResult:X8})";
+            RifeFailure = ex is DirectoryNotFoundException ? "RIFE · open GPU setup" : $"RIFE unavailable (0x{ex.HResult:X8})";
             return false;
         }
     }
@@ -122,11 +123,11 @@ internal sealed unsafe partial class D3DPreview
             rifeLoading = null;
             _ = pending.ContinueWith(static task =>
             {
-                if (task.IsCompletedSuccessfully) RifeApi.Instance.Value.Destroy(task.Result);
+                if (task.IsCompletedSuccessfully) RifeApi.Instance.Destroy(task.Result);
                 else _ = task.Exception;
             }, TaskScheduler.Default);
         }
-        if (rifeSession != 0) RifeApi.Instance.Value.Destroy(rifeSession);
+        if (rifeSession != 0) RifeApi.Instance.Destroy(rifeSession);
         rifeEstimate?.Dispose();
         rifeEstimate = null;
         rifeSession = 0;

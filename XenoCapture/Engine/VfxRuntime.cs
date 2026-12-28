@@ -37,11 +37,23 @@ internal static class VfxRuntime
     };
 
     internal static string Libraries(string package) => Path.Combine(package, "nvvfx", "libs");
-    internal static bool HasPackage => File.Exists(Path.Combine(Bundled, "nvVFXVideoFrameGeneration.dll")) ||
+    static bool HasBundled
+    {
+        get
+        {
+#if XENO_OPEN_RUNTIME
+            return false;
+#else
+            return File.Exists(Path.Combine(Bundled, "nvVFXVideoFrameGeneration.dll"));
+#endif
+        }
+    }
+
+    internal static bool HasPackage => HasBundled ||
         File.Exists(Path.Combine(Libraries(Path.Combine(Root, VfxInstaller.Version)), "nvVFXVideoFrameGeneration.dll"));
     internal static string? Resolve()
     {
-        if (File.Exists(Path.Combine(Bundled, "nvVFXVideoFrameGeneration.dll"))) return Bundled;
+        if (HasBundled) return Bundled;
         string package = Path.Combine(Root, VfxInstaller.Version);
         if (!Directory.Exists(package)) return null;
         RequireLocalDirectory(package);
@@ -52,10 +64,10 @@ internal static class VfxRuntime
     {
         if (!Path.IsPathFullyQualified(path) || Path.GetPathRoot(path) is not { Length: 3 } drive ||
             new DriveInfo(drive).DriveType != DriveType.Fixed)
-            throw new IOException("Video Effects requires local storage.");
+            throw new IOException("GPU setup requires local storage.");
         for (var dir = new DirectoryInfo(path); dir != null; dir = dir.Parent)
-            if (dir.Exists && (dir.Attributes & FileAttributes.ReparsePoint) != 0)
-                throw new IOException("Linked Video Effects paths are not supported.");
+            if (dir.LinkTarget != null || (dir.Exists && (dir.Attributes & FileAttributes.ReparsePoint) != 0))
+                throw new IOException("Linked runtime paths are not supported.");
     }
 
     static FileStream Open(string directory, string name, string hash)
@@ -68,7 +80,12 @@ internal static class VfxRuntime
 
     internal static void VerifyBridge()
     {
+#if XENO_RUST
+        // The VFG implementation is part of the verified Rust library in this build.
+        using var file = Open(AppContext.BaseDirectory, "xeno_core.dll", GpuRuntime.EmbeddedHash("XenoCore"));
+#else
         using var file = Open(Bundled, Bridge, BridgeHash ?? throw new InvalidDataException("Missing VFG bridge."));
+#endif
     }
 
     internal static void VerifyLibraries(string directory)

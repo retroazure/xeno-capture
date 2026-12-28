@@ -8,7 +8,7 @@ namespace XenoCapture.Engine;
 
 // Event-driven WASAPI playback at the shared engine's minimum default buffer.
 // Audio input is captured separately; this queue always favors recent audio.
-internal sealed class AudioMonitor : IDisposable
+internal sealed partial class AudioMonitor : IDisposable
 {
     [StructLayout(LayoutKind.Sequential, Pack = 2)] struct Format { public ushort Tag, Channels; public uint Rate, BytesPerSecond; public ushort Align, Bits, Extra; }
     readonly ConcurrentQueue<Packet> queue = new();
@@ -59,6 +59,7 @@ internal sealed class AudioMonitor : IDisposable
             audioEvent.Dispose(); completed.TrySetResult();
         }
     }
+#if !XENO_RUST
     unsafe void RunCore(TaskCompletionSource ready)
     {
         Guid clientId = new("1cb9ad4c-dbfa-4c32-b178-c2f568a703b2");
@@ -120,6 +121,7 @@ internal sealed class AudioMonitor : IDisposable
         }
         finally { current?.Dispose(); client.Call(11); client.Call(12); }
     }
+#endif
     public Task Stop() => stop.Run(async () =>
     {
         lock (gate) { stopRequested = true; stopping = true; ready.TrySetCanceled(); if (!completed.Task.IsCompleted) { try { audioEvent.Set(); } catch (ObjectDisposedException) { } } }

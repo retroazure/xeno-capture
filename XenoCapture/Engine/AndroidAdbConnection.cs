@@ -122,17 +122,26 @@ internal sealed class AndroidAdbConnection : IDisposable
         return Encoding.ASCII.GetBytes(Convert.ToBase64String(data) + " XenoCapture@Windows\0");
     }
 
+#if !XENO_RUST
     static uint Checksum(ReadOnlySpan<byte> data)
     {
         uint sum = 0;
         foreach (byte value in data) sum += value;
         return sum;
     }
+#endif
 
     (Command Command, uint A, uint B, byte[] Data) Read(CancellationToken token)
     {
         Span<byte> header = stackalloc byte[24];
         usb.ReadExactly(header, token);
+#if XENO_RUST
+        var packet = RustCore.ReadHeader(header, payloadLimit);
+        var data = packet.Size == 0 ? [] : GC.AllocateUninitializedArray<byte>((int)packet.Size);
+        usb.ReadExactly(data, token);
+        RustCore.VerifyPayload(packet, version, data);
+        return ((Command)packet.Command, packet.A, packet.B, data);
+#else
         uint command = BinaryPrimitives.ReadUInt32LittleEndian(header);
         uint a = BinaryPrimitives.ReadUInt32LittleEndian(header[4..]);
         uint b = BinaryPrimitives.ReadUInt32LittleEndian(header[8..]);
@@ -148,17 +157,22 @@ internal sealed class AndroidAdbConnection : IDisposable
             checksum != Checksum(data))
             throw new InvalidDataException("Invalid Android USB packet checksum.");
         return ((Command)command, a, b, data);
+#endif
     }
 
     void Send(Command command, uint a, uint b, ReadOnlySpan<byte> data, CancellationToken token)
     {
         Span<byte> header = stackalloc byte[24];
+#if XENO_RUST
+        RustCore.WriteHeader((uint)command, a, b, version, data, header);
+#else
         BinaryPrimitives.WriteUInt32LittleEndian(header, (uint)command);
         BinaryPrimitives.WriteUInt32LittleEndian(header[4..], a);
         BinaryPrimitives.WriteUInt32LittleEndian(header[8..], b);
         BinaryPrimitives.WriteInt32LittleEndian(header[12..], data.Length);
         BinaryPrimitives.WriteUInt32LittleEndian(header[16..], version == ChecksumVersion ? Checksum(data) : 0);
         BinaryPrimitives.WriteUInt32LittleEndian(header[20..], ~(uint)command);
+#endif
         lock (writeGate)
         {
             stopped.Token.ThrowIfCancellationRequested();

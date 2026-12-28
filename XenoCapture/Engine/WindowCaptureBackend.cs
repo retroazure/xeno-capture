@@ -214,6 +214,17 @@ internal sealed unsafe class WindowCaptureBackend(GraphicsCaptureItem item, bool
                     : Math.Clamp(time - lastTime, TimeSpan.TicksPerMillisecond, TimeSpan.TicksPerSecond / 10)
             };
             lastTime = time;
+#if XENO_RUST
+            try
+            {
+                var plane = new MediaCaptureBackend.VideoCopyLayout(stride, size.Height, checked((int)mapped.RowPitch));
+                uint length = checked((uint)(size.Height - 1) * mapped.RowPitch + (uint)stride);
+                fixed (byte* destination = packet.Bytes)
+                    if (RustCore.xeno_copy(plane, mapped.Data, length, destination, packet.Length) == 0)
+                        throw new InvalidOperationException("The window capture plane is incomplete.");
+            }
+            catch { packet.Dispose(); throw; }
+#else
             var destination = packet.Bytes.AsSpan(0, packet.Length);
             if (mapped.RowPitch == stride)
                 new ReadOnlySpan<byte>((void*)mapped.Data, destination.Length).CopyTo(destination);
@@ -225,6 +236,7 @@ internal sealed unsafe class WindowCaptureBackend(GraphicsCaptureItem item, bool
                     pixels.CopyTo(destination.Slice(row * stride, stride));
                 }
             }
+#endif
             return packet;
         }
         finally

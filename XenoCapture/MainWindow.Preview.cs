@@ -19,6 +19,7 @@ public partial class MainWindow
             Upscaler = SelectedUpscaler,
             Dlss = SelectedDlss,
             FrameGeneration = SelectedFrameGeneration,
+            WarpWithGeneration = SelectedFrameWarp,
             MotionQuality = SelectedMotionQuality,
             MediumFlowHeight = SelectedMediumFlow,
             Repair = SelectedRepair,
@@ -107,8 +108,15 @@ public partial class MainWindow
         var settings = manualMotion ?? CurrentMotion;
         manualMotion = custom ? null : settings;
         if (!custom)
+#if XENO_RUST
+        {
+            var preset = RustCore.xeno_preset((int)profile);
+            settings = new(preset.Generation, preset.Duplicates, preset.Sync != 0, preset.Steady != 0);
+        }
+#else
             settings = new(FrameGenerationMode.Off, profile == PlaybackMode.Instant ? DuplicateMode.Off : DuplicateMode.Automatic,
                 profile != PlaybackMode.Instant, profile == PlaybackMode.Smooth);
+#endif
 
         PreviewFrameGeneration.SelectedIndex = FrameGenerationPolicy.SelectionIndex(settings.Generation);
         DuplicateFrames.SelectedIndex = (int)settings.Duplicates;
@@ -130,6 +138,22 @@ public partial class MainWindow
 
     void FrameGenerationChanged(object sender, SelectionChangedEventArgs e) => ApplyFrameGeneration();
 
+    bool CanCombineWarp => FrameGenerationPolicy.Multiplier(SelectedFrameGeneration) > 1;
+    bool SelectedFrameWarp => CanCombineWarp && FrameWarpToggle?.IsChecked == true;
+
+    void FrameWarpChanged(object sender, RoutedEventArgs e)
+    {
+        if (embeddedPreview != null) embeddedPreview.WarpWithGeneration = SelectedFrameWarp;
+        if (IsLoaded) SaveSettings();
+    }
+
+    void OpenGpuSetup(object sender, RoutedEventArgs e)
+    {
+        var dialog = new GpuSetupDialog(lightTheme) { Owner = this };
+        dialog.ShowDialog();
+        if (dialog.Installed && !closing) embeddedPreview.RequestVfxRetry();
+    }
+
     void OpenVfxSetup(object sender, RoutedEventArgs e)
     {
         var dialog = new VfxSetupDialog(lightTheme) { Owner = this };
@@ -140,7 +164,13 @@ public partial class MainWindow
         embeddedPreview.RequestVfxRetry();
     }
 
-    void UpdateVfgSetupButton() => VfgSetupButton.Content = VfxRuntime.HasPackage ? "VFG setup" : "Install VFG";
+    void UpdateVfgSetupButton()
+    {
+#if XENO_OPEN_RUNTIME
+        GpuSetupButton.Visibility = Visibility.Visible;
+#endif
+        VfgSetupButton.Content = VfxRuntime.HasPackage ? "VFG setup" : "Install VFG";
+    }
 
     MotionQuality SelectedMotionQuality => MotionQualityChoice?.SelectedIndex is >= 0 and <= (int)MotionQuality.MediumLow
         ? (MotionQuality)MotionQualityChoice.SelectedIndex : MotionQuality.Auto;
@@ -177,7 +207,7 @@ public partial class MainWindow
 
     void FrameRepairChanged(object sender, RoutedEventArgs e)
     {
-        UpdateHudOptions();
+        UpdateHudOptions(CurrentControls);
         void Apply(Direct3DHost? host)
         {
             if (host == null) return;
@@ -190,44 +220,44 @@ public partial class MainWindow
         if (IsLoaded) SaveSettings();
     }
 
-    void UpdateHudOptions()
+    MotionControls CurrentControls => PlaybackChoices.Controls(SelectedFrameGeneration, SelectedMotionQuality,
+        RestoreHud?.IsChecked == true, HudArea?.SelectedIndex ?? 0, DlssLite?.IsChecked == true, SelectedDlss.GenerationMotion);
+
+    static Visibility ShowControl(MotionControls flags, MotionControls option) =>
+        (flags & option) != 0 ? Visibility.Visible : Visibility.Collapsed;
+
+    void UpdateHudOptions(MotionControls controls)
     {
         if (HudOptions == null || PreviewFrameGeneration == null) return;
-        bool generating = SelectedFrameGeneration is not (FrameGenerationMode.Off or FrameGenerationMode.RecoverGaps);
-        HudOptions.Visibility = generating || RestoreHud?.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        if (AutoHud != null) AutoHud.Visibility = generating ? Visibility.Visible : Visibility.Collapsed;
-        if (HudRegions != null) HudRegions.Visibility = HudArea?.SelectedIndex == 6 ? Visibility.Visible : Visibility.Collapsed;
+        HudOptions.Visibility = ShowControl(controls, MotionControls.Hud);
+        if (AutoHud != null) AutoHud.Visibility = ShowControl(controls, MotionControls.AutoHud);
+        if (HudRegions != null) HudRegions.Visibility = ShowControl(controls, MotionControls.Regions);
     }
 
-    void UpdateRepairOptions()
+    void UpdateRepairOptions() => UpdateRepairOptions(CurrentControls);
+
+    void UpdateRepairOptions(MotionControls controls)
     {
         if (FrameRepairOptions == null || RefineEdges == null) return;
-        var mode = SelectedFrameGeneration;
-        bool dlss = FrameGenerationPolicy.UsesDlss(mode);
-        bool neural = dlss || FrameGenerationPolicy.UsesVfg(mode) ||
-            mode is FrameGenerationMode.Rife2x or FrameGenerationMode.Rife3x;
-        bool medium = SelectedMotionQuality is MotionQuality.Auto or MotionQuality.Medium or MotionQuality.MediumLow ||
-            (SelectedMotionQuality == MotionQuality.HighMedium &&
-                (FrameGenerationPolicy.Multiplier(mode) > 2 || mode == FrameGenerationMode.VfgAuto));
-        if (VfgFlowOptions != null)
-            VfgFlowOptions.Visibility = FrameGenerationPolicy.UsesVfg(mode) && medium ? Visibility.Visible : Visibility.Collapsed;
-        FrameRepairOptions.Visibility = neural ? Visibility.Visible : Visibility.Collapsed;
-        UpdateHudOptions();
-        RefineEdges.Visibility = !dlss || (DlssLite.IsChecked == true && SelectedDlss.GenerationMotion != DlssMotion.Zero)
-            ? Visibility.Visible : Visibility.Collapsed;
+        if (VfgFlowOptions != null) VfgFlowOptions.Visibility = ShowControl(controls, MotionControls.Flow);
+        FrameRepairOptions.Visibility = ShowControl(controls, MotionControls.Repair);
+        UpdateHudOptions(controls);
+        RefineEdges.Visibility = ShowControl(controls, MotionControls.Refine);
     }
 
     void ApplyFrameGeneration()
     {
-        UpdateRepairOptions();
-        bool dlss = FrameGenerationPolicy.UsesDlss(SelectedFrameGeneration);
-        if (DlssLite != null) DlssLite.Visibility = dlss ? Visibility.Visible : Visibility.Collapsed;
-        if (DlssGenerationOptions != null) DlssGenerationOptions.Visibility = dlss ? Visibility.Visible : Visibility.Collapsed;
-        if (MotionOptions != null)
-            MotionOptions.Visibility = !dlss && FrameGenerationPolicy.Multiplier(SelectedFrameGeneration) > 1 &&
-                SelectedFrameGeneration is not (FrameGenerationMode.Rife2x or FrameGenerationMode.Rife3x)
-                ? Visibility.Visible : Visibility.Collapsed;
-        if (embeddedPreview != null) embeddedPreview.FrameGeneration = SelectedFrameGeneration;
+        var controls = CurrentControls;
+        UpdateRepairOptions(controls);
+        if (DlssLite != null) DlssLite.Visibility = ShowControl(controls, MotionControls.Dlss);
+        if (DlssGenerationOptions != null) DlssGenerationOptions.Visibility = ShowControl(controls, MotionControls.Dlss);
+        if (MotionOptions != null) MotionOptions.Visibility = ShowControl(controls, MotionControls.Motion);
+        if (FrameWarpToggle != null) FrameWarpToggle.Visibility = ShowControl(controls, MotionControls.Warp);
+        if (embeddedPreview != null)
+        {
+            embeddedPreview.WarpWithGeneration = SelectedFrameWarp;
+            embeddedPreview.FrameGeneration = SelectedFrameGeneration;
+        }
         UpdateUpscalingStatus(); if (IsLoaded) SaveSettings();
     }
     bool SelectedSourcePacing => SourcePacingToggle?.IsChecked == true;

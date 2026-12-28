@@ -17,13 +17,23 @@ public partial class App : Application
     [
         "--card-test", "--android-usb-tests", "--window-capture-tests", "--theme-tests", "--ai-video-tests", "--capped-game-tests", "--capped-game-soak",
         "--rtx-video-tests", "--framegen-soak", "--framegen-tests", "--upscaling-tests",
-        "--scheduling-benchmark", "--render-benchmark", "--presentation-tests", "--shutdown-tests", "--recording-tests", "--self-test"
+        "--scheduling-benchmark", "--render-benchmark", "--presentation-tests", "--shutdown-tests", "--recording-tests", "--self-test", "--engine-tests", "--input-tests",
+        "--ripsaw-formats", "--gpu-setup-tests"
     ];
     static readonly JsonSerializerOptions ReportJson = new() { WriteIndented = true };
     bool mediaFoundationStarted;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
+#if XENO_RUST
+        try { RustCore.Initialize(); }
+        catch (Exception error)
+        {
+            if (e.Args.Length == 0) MessageBox.Show(error.Message, "Xeno Capture — Rust engine");
+            Shutdown(1);
+            return;
+        }
+#endif
         if (Environment.GetEnvironmentVariable(AndroidPreviewBridge.PipeVariable) is { } pipe)
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -75,6 +85,20 @@ public partial class App : Application
 
             directory = destination == null ? Path.Combine(AppContext.BaseDirectory, "self-test") : Path.GetFullPath(destination);
             Directory.CreateDirectory(directory);
+            if (mode == "--gpu-setup-tests")
+            {
+                int archive = Array.IndexOf(args, "--archive");
+                var checks = await GpuSetupDiagnostics.Run(directory, archive < 0 ? null : ReadArgument(args, archive + 1),
+                    Array.IndexOf(args, "--test-download") >= 0);
+                await WriteResultsAsync(directory, checks);
+                return 0;
+            }
+            int fixture = Array.IndexOf(args, "--gpu-fixture");
+            if (fixture >= 0 && ReadArgument(args, fixture + 1) is { } path)
+            {
+                GpuRuntime.UseTestRoot(Path.GetFullPath(path));
+                GpuInstaller.Verify(GpuRuntime.Destination);
+            }
             StartMediaFoundation();
             await (mode switch
             {
@@ -100,6 +124,9 @@ public partial class App : Application
                     Array.IndexOf(args, "--fullscreen", index + 2) >= 0
                         ? await RecordingDiagnostics.RunFullscreen(directory) : await RecordingDiagnostics.Run(directory)),
                 "--self-test" => Diagnostics.Run(directory),
+                "--engine-tests" => WriteResultsAsync(directory, EngineContracts.Run()),
+                "--input-tests" => WriteResultsAsync(directory, await Task.Run(EngineContracts.Inputs)),
+                "--ripsaw-formats" => WriteResultsAsync(directory, await FormatDiagnostics.Ripsaw()),
                 _ => throw new ArgumentOutOfRangeException(nameof(mode))
             });
             return 0;

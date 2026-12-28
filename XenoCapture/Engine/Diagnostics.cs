@@ -34,6 +34,21 @@ internal static class Diagnostics
         finally { await recorder.Stop(); }
         if (failure != null) throw failure;
         result["mp4Bytes"] = new FileInfo(path).Length;
+#if XENO_RUST
+        await Task.Run(() =>
+        {
+            using var apartment = new Apartment();
+            try
+            {
+                using var collision = new RustCore.Encoder(new(path, 320, 180, 640, 360, 30, 1, 4_000_000, 48000, 2), origin);
+                throw new InvalidOperationException("An existing recording could be reopened for writing.");
+            }
+            catch (IOException error) when (error.Message == "A recording already exists at the destination.") { }
+        });
+        if (new FileInfo(path).Length != (long)result["mp4Bytes"])
+            throw new InvalidOperationException("The recording changed after a duplicate file name.");
+        result["exclusiveRecording"] = "pass";
+#endif
         result["droppedFrames"] = recorder.DroppedFrames;
         result["recording"] = path;
         Stage("decode video/audio"); var verification = await Task.Run(() => Inspect(path));
@@ -43,6 +58,15 @@ internal static class Diagnostics
         if ((double)result["audioRms"] < 0.015) throw new InvalidOperationException("Decoded AAC audio is silent or corrupt.");
         Stage("asynchronous source reader");
         result["asynchronousMediaFoundationRead"] = await Task.Run(() => CheckAsyncSourceReader(path));
+        if (Array.IndexOf(Environment.GetCommandLineArgs(), "--reader-only") >= 0)
+        {
+            for (int i = 1; i < 16; ++i)
+                await Task.Run(() => CheckAsyncSourceReader(path));
+            result["readerCycles"] = 16;
+            result["result"] = "PASS";
+            await File.WriteAllTextAsync(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(result));
+            return;
+        }
         Stage("audio playback and UI-thread disposal");
         using (var playback = new AudioMonitor(48000, 2))
         {
@@ -111,9 +135,21 @@ internal static class Diagnostics
         using var callback = new SourceReaderCallback(cancel.Token);
         using var attributes = Native.Attributes();
         callback.Attach(attributes);
+#if XENO_RUST
+        attributes.U32(Keys.AdvancedProcessing, 1);
+        using var reader = Native.FileReader(path, attributes);
+        if (RustCore.xeno_select_stream(reader.P, Keys.VideoStream, 0) != 0)
+            throw new InvalidOperationException("Failed to select the synthetic recording.");
+        Native.Hr(RustCore.xeno_convert(reader.P, Keys.VideoStream));
+        if (RustCore.xeno_format(reader.P, Keys.VideoStream, PixelLayout.Bgr32, out var rgb) != 0 ||
+            rgb.Width != 640 || rgb.Height != 360 || Math.Abs((long)rgb.Stride) < 640 * 4 ||
+            RustCore.xeno_format(reader.P, Keys.VideoStream, PixelLayout.Nv12, out _) != 3)
+            throw new InvalidOperationException("Unexpected negotiated RGB format.");
+#else
         using var reader = Native.FileReader(path, attributes);
         Native.Select(reader, Keys.AllStreams, false);
         Native.Select(reader, Keys.VideoStream, true);
+#endif
         int frames = 0;
         long previous = -1;
         try
@@ -123,6 +159,16 @@ internal static class Diagnostics
                 using var sample = callback.Read(reader, Keys.VideoStream, out var flags, out var timestamp);
                 if ((flags & 3) != 0) throw new InvalidOperationException("The asynchronous reader ended early.");
                 if (sample == null) continue;
+#if XENO_RUST
+                Native.Hr(RustCore.xeno_lock_sample(sample.P, out var view));
+                try
+                {
+                    if (view.Data == 0 || view.Length == 0) throw new InvalidOperationException("Empty decoded sample.");
+                }
+                finally { RustCore.xeno_unlock_sample(ref view); }
+                if (view.Buffer != 0 || view.Data != 0 || view.Length != 0)
+                    throw new InvalidOperationException("An unlocked sample still exposed a buffer.");
+#endif
                 if (timestamp < previous) throw new InvalidOperationException("The asynchronous reader returned out-of-order samples.");
                 previous = timestamp;
                 frames++;
@@ -181,8 +227,17 @@ internal static class Diagnostics
             if (timestamp < previous) throw new InvalidOperationException("Video timestamps are not monotonic.");
             previous = timestamp; finalVideoTime = timestamp; videos++;
         }
-        using var ar = Native.FileReader(path); Native.Select(ar, Keys.AllStreams, false); Native.Select(ar, Keys.AudioStream, true);
+        using var ar = Native.FileReader(path);
+#if XENO_RUST
+        Native.Hr(RustCore.xeno_select_stream(ar.P, Keys.AudioStream, -1));
+        Native.Hr(RustCore.xeno_convert(ar.P, Keys.AudioStream));
+        if (RustCore.xeno_format(ar.P, Keys.AudioStream, PixelLayout.Bgr32, out var format) != 0 ||
+            format.SampleRate != 48000 || format.Channels != 2)
+            throw new InvalidOperationException("Unexpected negotiated PCM format.");
+#else
+        Native.Select(ar, Keys.AllStreams, false); Native.Select(ar, Keys.AudioStream, true);
         using var pcm = Native.Type(); pcm.Guid(Keys.Major, Keys.Audio); pcm.Guid(Keys.Subtype, Keys.Pcm); pcm.U32(Keys.Bits, 16); Native.SetType(ar, Keys.AudioStream, pcm);
+#endif
         double squared = 0; long samples = 0, audioEnd = 0;
         for (int i = 0; i < 1000; i++)
         {

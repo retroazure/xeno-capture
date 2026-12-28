@@ -1,0 +1,136 @@
+name: Prepare Xeno signing
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_signing:
+        description: Request both signatures after Foundation approval and environment setup
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  prepare:
+    if: github.repository == 'retroazure/xeno-capture' && github.ref == 'refs/heads/main'
+    runs-on: windows-2022
+    environment: signpath
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      PUBLISHER: ${{ vars.SIGNPATH_PUBLISHER_SHA256 }}
+    steps:
+      - name: Check signing opt-in
+        if: inputs.request_signing && vars.SIGNPATH_ENABLED != 'true'
+        run: throw 'Configure and approve SignPath before enabling requests.'
+
+      - name: Require an independently confirmed publisher
+        if: inputs.request_signing
+        run: |
+          if ($env:PUBLISHER -notmatch '^[a-fA-F0-9]{64}$') { throw 'Set the verified signer certificate fingerprint.' }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.405'
+
+      - name: Check Rust and build from clean source
+        id: build
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo fmt --manifest-path rust/Cargo.toml --all -- --check
+          if ($LASTEXITCODE) { throw 'Formatting failed.' }
+          cargo clippy --manifest-path rust/Cargo.toml --locked --offline --all-targets -- -D warnings
+          if ($LASTEXITCODE) { throw 'Lint failed.' }
+          cargo test --manifest-path rust/Cargo.toml --locked --offline --lib --test cadence
+          if ($LASTEXITCODE) { throw 'Tests failed.' }
+          $helper = Join-Path $env:RUNNER_TEMP 'scrcpy-win64-v5.0.1.zip'
+          # build.ps1 verifies the exact ZIP digest before reading any entries.
+          Invoke-WebRequest 'https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-win64-v5.0.1.zip' -OutFile $helper
+          ./build.ps1 -Rust -Standalone -AndroidUsbArchive $helper
+          $exe = Get-Item -LiteralPath 'artifacts/rust-open-standalone/XenoCapture.exe'
+          $test = Start-Process -FilePath $exe.FullName -WindowStyle Hidden -ArgumentList '--engine-tests artifacts/contracts' -Wait -PassThru
+          if ($test.ExitCode -ne 0) { throw 'Host and native ABI check failed.' }
+          "version=$($exe.VersionInfo.ProductVersion)" >> $env:GITHUB_OUTPUT
+
+      - name: Stage only the two first-party libraries
+        id: native
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xeno-native-input
+          path: |
+            artifacts/rust-open-standalone/xeno_core.dll
+            artifacts/rust-open-standalone/gpu/XenoFlowBridge.dll
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Request native signatures and wait for approval
+        if: inputs.request_signing
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY }}
+          artifact-configuration-slug: native
+          github-artifact-id: ${{ steps.native.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: artifacts/returned-native
+          parameters: |
+            version: ${{ toJSON(steps.build.outputs.version) }}
+
+      - name: Verify native signatures and bind their file hashes into the host
+        if: inputs.request_signing
+        run: |
+          ./build.ps1 -Rust -Standalone -SignedNativeDirectory artifacts/returned-native -PublisherSha256 $env:PUBLISHER -AndroidUsbArchive (Join-Path $env:RUNNER_TEMP 'scrcpy-win64-v5.0.1.zip')
+
+      - name: Stage the host alone
+        id: host
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.request_signing && 'xeno-host-input' || 'xeno-host-rehearsal-only' }}
+          path: ${{ inputs.request_signing && 'artifacts/rust-signed-standalone/XenoCapture.exe' || 'artifacts/rust-open-standalone/XenoCapture.exe' }}
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Request host signature and wait for approval
+        if: inputs.request_signing
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY }}
+          artifact-configuration-slug: host
+          github-artifact-id: ${{ steps.host.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: artifacts/returned-host
+          parameters: |
+            version: ${{ toJSON(steps.build.outputs.version) }}
+
+      - name: Verify returned package before any execution
+        if: inputs.request_signing
+        run: |
+          $package = 'artifacts/rust-signed-standalone'
+          Copy-Item -LiteralPath artifacts/returned-host/XenoCapture.exe -Destination $package -Force
+          ./tools/Test-OpenPackage.ps1 -Directory $package -WithAndroid
+          ./tools/Test-XenoSignatures.ps1 -Directory $package -PublisherSha256 $env:PUBLISHER
+          $test = Start-Process -FilePath "$package/XenoCapture.exe" -WindowStyle Hidden -ArgumentList '--engine-tests artifacts/signed-contracts' -Wait -PassThru
+          if ($test.ExitCode -ne 0) { throw 'Signed host and native ABI check failed.' }
+
+      - name: Retain the verified package for manual release review
+        if: inputs.request_signing
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xeno-signed-review
+          path: artifacts/rust-signed-standalone/
+          if-no-files-found: error
+          retention-days: 7

@@ -1,12 +1,19 @@
-Optional local GPU components
+Optional GPU components
+
+The open package supplies no NGX, DirectML, ONNX Runtime or Video Effects
+binaries. GPU setup installs selected Xeno 0.10.26-r8 GPU files as an
+integrated feature of this application. For paths below, gpu/ denotes
+%LOCALAPPDATA%\Xeno Capture\GpuRuntimes\0.10.26-r8\ for these optional
+files. NVIDIA components may be used only under their applicable terms.
+This software contains source code provided by NVIDIA Corporation.
 
 NVIDIA DLSS Super Resolution, DLAA and Frame Generation use NVIDIA NGX.
 SDK 310.9.16, https://github.com/NVIDIA/DLSS/tree/9981c6350dc58c0ce21f024fd65e31e851c31689
 See gpu/NVIDIA_DLSS_LICENSE.txt for the NVIDIA terms.
 
 NVIDIA Video Effects SDK 1.3.0 (optional local NVIDIA VFG and Super Resolution)
-Copyright NVIDIA Corporation. Public builds include only XenoVfgBridge.dll
-in gpu/vfg. Optional setup downloads NVIDIA's nvidia-vfx 0.2.0.0 package
+Copyright NVIDIA Corporation. The Rust build uses its own VFG implementation.
+The managed build includes XenoVfgBridge.dll. Optional setup downloads NVIDIA's nvidia-vfx 0.2.0.0 package
 from https://pypi.nvidia.com/nvidia-vfx/ to the user's local app data.
 The installed nvvfx/libs directory contains NVVideoEffects.dll,
 nvVFXVideoFrameGeneration.dll, nvVFXVideoSuperRes.dll, nvngx_vsr.dll (1.8.3.0),
@@ -56,7 +63,7 @@ Pinned revision: 35e13ba316c98eeecf16f37eae70ce88019911f6
 // IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 // CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 NVIDIA RTX Video SDK v1.1.0
-Includes the statically linked NGX SDK library and nvngx_vsr.dll.
+The optional RTX Video bridge uses the statically linked NGX SDK library and nvngx_vsr.dll.
 Copyright NVIDIA Corporation. Distributed as integrated Xeno Capture functionality
 under NVIDIA_RTX_Video_SDK_License.pdf, supplied in the gpu folder.
 Official SDK: https://developer.nvidia.com/rtx-video-sdk
@@ -86,3 +93,11 @@ The NVIDIA display driver supplies the runtime; it is not redistributed.
  * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
  * DEALINGS IN THE SOFTWARE.
  */
+
+Optional Android USB support
+scrcpy 5.0.1 (Apache-2.0), https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1
+See android/LICENSE.txt. The Windows helper distribution contains FFmpeg,
+libusb and SDL libraries. Original sources and licensing information:
+https://ffmpeg.org/legal.html
+https://github.com/libusb/libusb
+https://github.com/libsdl-org/SDL

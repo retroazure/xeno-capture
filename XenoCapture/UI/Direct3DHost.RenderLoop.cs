@@ -120,10 +120,12 @@ internal sealed partial class Direct3DHost
             while (TryReadCapture(out var capture))
             {
                 var requested = host.FrameGeneration;
+#if !XENO_RUST
                 multiplier = FrameGenerationPolicy.Multiplier(requested);
-                duplicates = host.Duplicates;
                 var prediction = new PredictionMode(FrameGenerationPolicy.PredictiveTarget(requested),
-                    requested == FrameGenerationMode.RecoverGaps);
+                    requested == FrameGenerationMode.RecoverGaps, requested == FrameGenerationMode.FrameWarp);
+#endif
+                duplicates = host.Duplicates;
 
                 if (!capture.Enabled)
                 {
@@ -144,14 +146,24 @@ internal sealed partial class Direct3DHost
                     ClearSourceHistory();
                 }
                 Renderer.LoadVideoEffectsInBackground = true;
-                Renderer.AiVideo = host.AiVideo;
-                PublishAiStatus();
                 UpdateFrameGenerationMode(requested);
+                Renderer.AiVideo = ActiveAiSettings();
+                PublishAiStatus();
 
+#if XENO_RUST
+                var plan = RustCore.xeno_playback(requested, host.SmoothSourcePacing ? 1 : 0,
+                    host.SteadyFullscreenPacing ? 1 : 0, host.isFullscreen ? 1 : 0, entryAnimating ? 1 : 0,
+                    capture.HasFrame || Renderer.HasInterpolationFrame ? 1 : 0);
+                multiplier = plan.Multiplier;
+                var prediction = new PredictionMode(plan.Target, plan.Recovery != 0, plan.Warp != 0);
+                bool paceSource = plan.Pace != 0, steadySource = plan.Steady != 0;
+                if (plan.Refresh != 0) UpdateRefreshRate();
+#else
                 bool paceSource = (requested == FrameGenerationMode.Off || prediction.RecoveringGaps) && host.SmoothSourcePacing;
                 bool steadySource = host.isFullscreen && paceSource && host.SteadyFullscreenPacing && !entryAnimating;
                 if ((multiplier > 1 || prediction.Requested || paceSource) && (capture.HasFrame || Renderer.HasInterpolationFrame))
                     UpdateRefreshRate();
+#endif
 
                 bool generating = SelectInterpolation(requested, capture);
                 int activeMultiplier = generating ? multiplier : 0;
@@ -216,6 +228,14 @@ internal sealed partial class Direct3DHost
                 host.inactiveWaiter?.TrySetResult();
                 host.inactiveWaiter = null;
             }
+            WaitForWork();
+        }
+
+        void WaitForWork()
+        {
+            // A timer or DXGI wait can consume the auto-reset notification
+            // before an idle branch runs. Stop is a persistent condition.
+            lock (host.gate) { if (host.stopping) return; }
             host.signal.WaitOne();
         }
 
@@ -230,6 +250,11 @@ internal sealed partial class Direct3DHost
             interpolationStep = 0;
             cadenceScheduledPeriod = 0;
             firstVfgDraw = 0;
+#if XENO_RUST
+            pressure = default;
+            lateSlotDebt = 0;
+            ResetDeliveryRecovery();
+#endif
             generatedTiming = default;
             consumedDeadline = 0;
             highRateCadence = default;
@@ -238,6 +263,7 @@ internal sealed partial class Direct3DHost
             Volatile.Write(ref host.frameGenerationActive, false);
             predictionDue = 0;
             predictionShown = false;
+            lastWarpAt = 0;
             sourcePacing = default;
             steadyCadence = default;
             sourceTiming = default;
@@ -253,6 +279,7 @@ internal sealed partial class Direct3DHost
                 && duplicates == previousDuplicates && Renderer.VfgFailure == null;
             if (!keepVfg && (Renderer.HasInterpolationFrame || requested != previousMode))
                 Renderer.ResetInterpolation();
+            if (keepVfg) Renderer.ResetGenerationBudget();
             ResetFrameSchedule(requested);
         }
 
@@ -299,7 +326,7 @@ internal sealed partial class Direct3DHost
             if (retained == null && !capture.HasFrame)
             {
                 PublishIdleAiStatus();
-                host.signal.WaitOne();
+                WaitForWork();
                 return false;
             }
 
@@ -319,12 +346,15 @@ internal sealed partial class Direct3DHost
             lock (host.gate) return !host.stopping && host.active;
         }
 
-        bool WaitForFrameSlot(long expires = 0)
+        bool WaitForFrameSlot(long expires = 0, long endpointDeadline = 0)
         {
-            uint timeoutMs = expires == 0 ? 20u : (uint)Math.Clamp((expires - Clock.Now + 9_999) / 10_000, 0, 20);
-            var result = Renderer.WaitForFrameSlot(renderSignal, timeoutMs);
-            if (result == FrameSlotWait.TimedOut && expires == 0) Interlocked.Increment(ref host.frameWaitTimeouts);
-            return result == FrameSlotWait.Ready;
+            bool endpoint = expires == 0 && endpointDeadline > 0;
+            long deadlineAt = endpoint ? endpointDeadline : expires;
+            uint timeoutMs = deadlineAt == 0 ? 20u : (uint)Math.Clamp((deadlineAt - Clock.Now + 9_999) / 10_000, 0, 20);
+            var result = Renderer.WaitForFrameSlot(renderSignal, timeoutMs, endpoint);
+            if (expires == 0 && result is FrameSlotWait.TimedOut or FrameSlotWait.NonblockingProbe)
+                Interlocked.Increment(ref host.frameWaitTimeouts);
+            return result is FrameSlotWait.Ready or FrameSlotWait.NonblockingProbe;
         }
         Packet? TakeLatestFrame()
         {
@@ -365,6 +395,15 @@ internal sealed partial class Direct3DHost
             }
         }
 
+        AiVideoSettings ActiveAiSettings()
+        {
+            var requested = host.AiVideo;
+#if XENO_RUST
+            if (realtimeAi != null && highRateSettings.Ai == requested) return realtimeAi;
+#endif
+            return requested;
+        }
+
         void PrepareDraw(bool updateAi = true)
         {
             Renderer.EffectStrength = host.EffectStrength;
@@ -372,7 +411,7 @@ internal sealed partial class Direct3DHost
                 | (host.ProtectHudText ? FrameRepair.Text : FrameRepair.None);
             Renderer.DisablePhaseQueueForDiagnostics = host.DiagnosticSerialPhases;
             Renderer.Dlss = host.Dlss;
-            if (updateAi) Renderer.AiVideo = host.AiVideo;
+            if (updateAi) Renderer.AiVideo = ActiveAiSettings();
             Renderer.Resize(Volatile.Read(ref host.pixelWidth), Volatile.Read(ref host.pixelHeight));
             Renderer.EdgeSmoothing = host.EdgeSmoothing;
             Renderer.RetainFullscreenOutput = host.isFullscreen;
@@ -393,6 +432,11 @@ internal sealed partial class Direct3DHost
             PublishAiStatus();
             if (!accepted) return false;
             lastPresentedAt = Clock.Now;
+#if XENO_RUST
+            if (limitedMultiplier != 0 && !entryAnimating && !docking && host.FrameGenerationActive)
+                RustCore.xeno_delivery(ref pressure, lastPresentedAt, contentFramePeriod, limitedMultiplier,
+                    frame.Kind == PresentationKind.Repeated || consumedReplacement ? 1 : 0);
+#endif
             // Startup and the Auto-size handoff are not sustained throughput.
             // Observe the active scaler before choosing a lower multiplier.
             if (Renderer.DlssPreparing) highRateCadence = default;
@@ -470,12 +514,12 @@ internal sealed partial class Direct3DHost
             if (preview?.CanRedrawFullscreenMotion != true)
             {
                 docking.Finished.TrySetResult();
-                host.signal.WaitOne();
+                WaitForWork();
                 return;
             }
             if (presentedAt != 0 && docking.Sample(presentedAt).Complete)
             {
-                host.signal.WaitOne();
+                WaitForWork();
                 return;
             }
             if (WaitForMotionRedraw() || !WaitForFrameSlot() || !IsActive()) return;

@@ -10,7 +10,11 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Threading;
+#if XENO_RUST
+using Screen = XenoCapture.Engine.Display;
+#else
 using Screen = System.Windows.Forms.Screen;
+#endif
 
 namespace XenoCapture;
 

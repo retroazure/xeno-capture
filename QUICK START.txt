@@ -7,7 +7,13 @@ controller connected to the console. See README.md for the project scope
 and LICENSE for the original code's MIT license.
 
 Close the older running copy, then open XenoCapture.exe.
-Keep the gpu folder beside the executable.
+Keep the gpu folder and any supplied xeno_core.dll beside the executable.
+The standard preview works without additional downloads.
+To enable RTX Video, DLSS, DLAA, DLSS Frame Generation or RIFE, choose
+GPU setup at the top. Import an older matching Xeno gpu folder or download
+the r8 release from GitHub (189 MB). Review the terms, then select Install.
+For NVIDIA VFG, use the separate Install VFG button. See PRIVACY.md for
+network, storage and removal details.
 Click Play to start in the embedded preview.
 Choose a monitor under Output > Fullscreen display, then press Fullscreen or F11.
 Move the pointer to the top center to reveal window controls.
@@ -20,8 +26,8 @@ the shortest wait. Instant can tear. Try Smooth for uneven fullscreen pans.
 These profiles leave your picture settings alone and turn generation off.
 Choose Custom to restore your saved controls and edit frame generation.
 Open Motion & sync for duplicate removal and display sync.
-If available at your target FPS, try YUY2 for colored text and thin lines.
-NV12 uses less USB bandwidth.
+Xeno prefers YUY2 at the default resolution and frame rate. You can also
+select NV12 for lower bandwidth or MJPG for compressed USB capture.
 Open Picture & HUD for sharpness, fullscreen edge smoothing and HUD protection.
 Smoothing is on by default. DLSS and DLAA add Model & motion controls.
 With AI Video enabled, open RTX tuning for pre-scaling and a second pass
@@ -103,6 +109,14 @@ frame up to 13.5 ms. Steady can also time generated frames against this
 pattern. Choose Instant to skip these waits and turn generation off.
 
 EXPERIMENTAL FRAME GENERATION (preview only, off by default)
+Choose Custom, select a generator such as VFG 3x and tick Frame Warp
+below the list to shift steady motion slightly ahead. Untick it to keep
+the same generator without warping. To predict motion without a generator,
+select Frame Warp only at the end of the list.
+Start with 1080p60 input and display sync
+on a 120, 180 or 240 Hz display. It estimates movement from recent video
+without waiting for a future frame. It cannot read console input or
+reduce controller delay. If turns overshoot or edges distort, select Off.
 Try Adaptive 2x through 8x or Auto to match the display.
 For 60 FPS on a 180 Hz display, try Adaptive 3x. Camera pan appears
 in the status when Xeno detects steady horizontal or vertical movement.

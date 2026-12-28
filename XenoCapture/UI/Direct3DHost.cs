@@ -107,6 +107,7 @@ internal sealed partial class Direct3DHost : HwndHost
     public string AiVideoStatus=>Volatile.Read(ref aiVideoStatus);
     bool dlssActive;
     internal volatile bool LiteGeneration;
+    internal volatile bool WarpWithGeneration;
     internal volatile float EffectStrength = 1;
     internal volatile bool DiagnosticSerialPhases;
     internal Action<int, string, double, double, double>? DiagnosticRepeat;

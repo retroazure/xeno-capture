@@ -14,7 +14,11 @@ internal sealed record RecordingOptions(string Path, int SourceWidth, int Source
 internal sealed class Recorder
 {
     readonly RecordingOptions options;
+#if XENO_RUST
+    readonly RecordingLeases leases = new();
+#else
     readonly Queue<Packet> video = new(), audio = new();
+#endif
     readonly AutoResetEvent signal = new(false);
     readonly object queueLock = new();
     readonly long origin;
@@ -44,13 +48,21 @@ internal sealed class Recorder
         bool audioBacklog;
         lock (queueLock)
         {
+#if XENO_RUST
+            if (stopping) return;
+            var action = leases.Enqueue(packet, origin);
+            if (action == RustCore.QueueAction.Ignore) return;
+            if (action == RustCore.QueueAction.Drop) { DroppedFrames++; return; }
+            audioBacklog = action == RustCore.QueueAction.Stop;
+#else
             if (stopping || packet.Time + packet.Duration < origin) return;
             var queue = packet.Audio ? audio : video;
             if (!packet.Audio && queue.Count >= 3) { DroppedFrames++; return; }
 
             audioBacklog = packet.Audio && queue.Count >= 128;
+            if (!audioBacklog) queue.Enqueue(packet.Retain());
+#endif
             if (audioBacklog) stopping = true;
-            else queue.Enqueue(packet.Retain());
             signal.Set();
         }
 
@@ -71,6 +83,9 @@ internal sealed class Recorder
         {
             using var usage = MediaFoundationUsage.Enter();
             using var apartment = new Apartment();
+#if XENO_RUST
+            using var encoder = new RustCore.Encoder(options, origin);
+#else
             using var attrs = Native.Attributes(); attrs.U32(Keys.Hardware, 1); attrs.U32(Keys.LowLatency, 1); attrs.U32(Keys.NoThrottle, 1);
             using var outputStream = Native.CreateRecordingStream(options.Path);
             using var writer = Native.Writer(options.Path, outputStream, attrs);
@@ -85,27 +100,35 @@ internal sealed class Recorder
                 using var aac = AudioType(true); aus = Native.AddStream(writer, aac);
                 using var pcm = AudioType(false); Native.SetInput(writer, aus, pcm);
             }
-            Native.Hr(writer.Call(5)); ready.TrySetResult();
+            Native.Hr(writer.Call(5));
+            long lastVideo = -1, lastAudio = -1;
+#endif
+            ready.TrySetResult();
             using var scaler = options.Layout == PixelLayout.Yuy2 || options.Width != options.SourceWidth || options.Height != options.SourceHeight
                 ? new RecordingResize(options, UseCpuResizeForDiagnostics) : null;
-            long lastVideo = -1, lastAudio = -1;
             while (true)
             {
                 Packet? packet;
                 lock (queueLock)
                 {
                     // Merge by capture time while the queue heads are stable.
+#if XENO_RUST
+                    packet = leases.Take();
+                    if (packet == null && stopping) break;
+#else
                     if (audio.TryPeek(out var nextAudio)
                         && (!video.TryPeek(out var nextVideo) || nextAudio.Time <= nextVideo.Time))
                         packet = audio.Dequeue();
                     else if (!video.TryDequeue(out packet) && stopping)
                         break;
+#endif
                 }
                 if (packet != null)
                 {
                     using (packet)
                     {
-                        if (packet.Audio && aus == uint.MaxValue) continue;
+                        if (packet.Audio && options.AudioRate <= 0) continue;
+#if !XENO_RUST
                         long sampleTime = Math.Max(0, packet.Time - origin);
                         if (packet.Audio)
                         {
@@ -117,17 +140,26 @@ internal sealed class Recorder
                             sampleTime = Math.Max(sampleTime, lastVideo + 1);
                             lastVideo = sampleTime;
                         }
+#endif
                         ReadOnlySpan<byte> bytes = packet.Audio || scaler == null
                             ? packet.Bytes.AsSpan(0, packet.Length) : scaler.Resize(packet);
+#if XENO_RUST
+                        encoder.Write(packet, bytes);
+#else
                         using var sample = Native.Sample(bytes, sampleTime, packet.Duration);
                         Native.Write(writer, packet.Audio ? aus : vs, sample);
+#endif
                         if (!packet.Audio) Interlocked.Increment(ref videoSamples);
                     }
                     continue;
                 }
                 signal.WaitOne();
             }
+#if XENO_RUST
+            encoder.Finish();
+#else
             Native.Hr(writer.Call(11));
+#endif
         }
         catch (Exception error)
         {
@@ -140,12 +172,11 @@ internal sealed class Recorder
             lock (queueLock)
             {
                 stopping = true;
-                while (video.TryDequeue(out var frame)) frame.Dispose();
-                while (audio.TryDequeue(out var sample)) sample.Dispose();
-                signal.Dispose();
+                ReleaseQueue();
             }
         }
     }
+#if !XENO_RUST
     Com VideoType(Guid subtype, int width, int height)
     {
         var type = Native.Type();
@@ -158,6 +189,18 @@ internal sealed class Recorder
         type.U32(Keys.BytesPerSecond, aac ? 24000u : (uint)(options.AudioRate * options.AudioChannels * 2));
         if (!aac) type.U32(Keys.BlockAlign, (uint)(options.AudioChannels * 2)); return type;
     }
+#endif
+    void ReleaseQueue()
+    {
+#if XENO_RUST
+        leases.Dispose();
+#else
+        while (video.TryDequeue(out var frame)) frame.Dispose();
+        while (audio.TryDequeue(out var sample)) sample.Dispose();
+#endif
+        signal.Dispose();
+    }
+
     public Task Stop() => stop.Run(StopCore);
     async Task StopCore()
     {
@@ -168,7 +211,7 @@ internal sealed class Recorder
             stopping = true;
             ready.TrySetCanceled();
             running = worker ?? Task.CompletedTask;
-            if (worker == null) signal.Dispose();
+            if (worker == null) ReleaseQueue();
             else if (wakeWorker) signal.Set();
         }
         try { await running.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false); }
@@ -180,6 +223,7 @@ internal sealed class Recorder
         if (failure != null) throw new IOException("The MP4 encoder failed; the file may be incomplete.", failure);
     }
 }
+#if !XENO_RUST
 internal sealed class VideoScaler : IDisposable
 {
     readonly Bitmap output;
@@ -225,6 +269,7 @@ internal sealed class VideoScaler : IDisposable
         output.Dispose();
     }
 }
+#endif
 
 
 

@@ -18,6 +18,54 @@
     <MinimumRuntimePatch>10.0.16</MinimumRuntimePatch>
     <Description>Native capture-card preview, upscaling and recording.</Description>
   </PropertyGroup>
+  <PropertyGroup>
+    <XenoOpenRuntime Condition="'$(XenoOpenRuntime)' == '' and '$(BundleLocalVfx)' != 'true'">true</XenoOpenRuntime>
+    <XenoGpuPath>$(MSBuildProjectDirectory)/Native/bin/XenoGpuBridge.dll</XenoGpuPath>
+    <XenoDlssPath>$(MSBuildProjectDirectory)/Native/bin/dlss/XenoDlssBridge.dll</XenoDlssPath>
+    <XenoRifePath>$(MSBuildProjectDirectory)/Native/bin/rife/XenoRifeBridge.dll</XenoRifePath>
+    <XenoVfgPath>$(MSBuildProjectDirectory)/Native/bin/vfg/XenoVfgBridge.dll</XenoVfgPath>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(XenoRust)' == 'true'">
+    <DefineConstants>$(DefineConstants);XENO_RUST</DefineConstants>
+    <RustLibrary>$(MSBuildProjectDirectory)/../rust/target/release/xeno_core.dll</RustLibrary>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(XenoOpenRuntime)' == 'true'">
+    <DefineConstants>$(DefineConstants);XENO_OPEN_RUNTIME</DefineConstants>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <RustLibrary>$(MSBuildProjectDirectory)/../artifacts/open-native/xeno_core.dll</RustLibrary>
+    <XenoFlowPath>$(MSBuildProjectDirectory)/../artifacts/open-native/gpu/XenoFlowBridge.dll</XenoFlowPath>
+    <XenoVfgPath>$(MSBuildProjectDirectory)/../artifacts/open-managed/XenoVfgBridge.dll</XenoVfgPath>
+  </PropertyGroup>
+  <!-- Authenticode changes file bytes. Embed the hashes of the signed copies
+       and publish those same files. Vendors always come from the normal SDK paths. -->
+  <PropertyGroup Condition="'$(XenoSignedNativeDirectory)' != ''">
+    <RustLibrary>$(XenoSignedNativeDirectory)/xeno_core.dll</RustLibrary>
+    <XenoFlowPath>$(XenoSignedNativeDirectory)/gpu/XenoFlowBridge.dll</XenoFlowPath>
+    <XenoGpuPath>$(XenoSignedNativeDirectory)/gpu/XenoGpuBridge.dll</XenoGpuPath>
+    <XenoDlssPath>$(XenoSignedNativeDirectory)/gpu/XenoDlssBridge.dll</XenoDlssPath>
+    <XenoRifePath>$(XenoSignedNativeDirectory)/gpu/rife/XenoRifeBridge.dll</XenoRifePath>
+    <XenoVfgPath>$(XenoSignedNativeDirectory)/gpu/vfg/XenoVfgBridge.dll</XenoVfgPath>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(XenoRust)' == 'true'">
+    <Compile Remove="Engine/FrameCadenceTracker.cs;Engine/CameraPan.cs;Engine/QuantizedSourceClock.cs;Engine/GeneratedDisplayTiming.cs;Engine/SmartResolution.cs;Engine/PixelConversion.cs" />
+    <Compile Remove="Engine/CapturePowerRequest.cs;Engine/SourceReaderCallback.cs" />
+    <Compile Remove="Engine/AudioMonitor.cs;Engine/AndroidWinUsb.cs" />
+    <Compile Remove="Engine/MultimediaScheduling.cs;UI/WindowPlacement.cs" />
+    <Compile Include="../rust/interop/*.cs" Link="Rust/%(Filename)%(Extension)" />
+    <Content Include="$(RustLibrary)" Link="xeno_core.dll" CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+  <Target Name="EmbedRustHash" BeforeTargets="GetAssemblyAttributes" Condition="'$(XenoRust)' == 'true'">
+    <GetFileHash Files="$(RustLibrary)" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="XenoCoreSha256" />
+    </GetFileHash>
+    <ItemGroup>
+      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>XenoCoreSha256</_Parameter1>
+        <_Parameter2>$(XenoCoreSha256)</_Parameter2>
+      </AssemblyAttribute>
+    </ItemGroup>
+  </Target>
   <ItemGroup Condition="'$(SelfContained)' != 'true' and '$(RuntimeFrameworkVersion)' == ''">
     <FrameworkReference Update="Microsoft.NETCore.App;Microsoft.WindowsDesktop.App" RuntimeFrameworkVersion="$(MinimumRuntimePatch)" />
   </ItemGroup>
@@ -35,6 +83,8 @@
     <EmbeddedResource Include="Shaders\PreviewAiPixel.cso" LogicalName="XenoCapture.Preview.AiPixel" />
     <EmbeddedResource Include="Shaders\PreviewHud.cso" LogicalName="XenoCapture.Preview.Hud" />
     <EmbeddedResource Include="Shaders\PreviewAiHud.cso" LogicalName="XenoCapture.Preview.AiHud" />
+    <EmbeddedResource Include="Shaders\FrameWarp.cso" LogicalName="XenoCapture.Frame.Warp" />
+    <EmbeddedResource Include="Shaders\FrameWarpAi.cso" LogicalName="XenoCapture.Frame.WarpAi" />
     <EmbeddedResource Include="Shaders\RecordingScale.cso" LogicalName="XenoCapture.Recording.Scale" />
     <EmbeddedResource Include="Shaders\FrameDownsample.cso" LogicalName="XenoCapture.Frame.Downsample" />
     <EmbeddedResource Include="Shaders\FrameCompare.cso" LogicalName="XenoCapture.Frame.Compare" />
@@ -46,21 +96,45 @@
     <EmbeddedResource Include="Shaders\FrameSynthesizeSlow.cso" LogicalName="XenoCapture.Frame.SynthesizeSlow" />
     <EmbeddedResource Include="Shaders\FrameRifeDetail.cso" LogicalName="XenoCapture.Frame.RifeDetail" />
   </ItemGroup>
-  <ItemGroup>
-    <Content Include="Native\bin\XenoGpuBridge.dll" Link="gpu\XenoGpuBridge.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  <ItemGroup Condition="'$(XenoOpenRuntime)' == 'true'">
+    <Content Include="$(XenoFlowPath)" Link="gpu\XenoFlowBridge.dll" CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+  <Target Name="EmbedFlowBridgeHash" BeforeTargets="GetAssemblyAttributes" Condition="'$(XenoOpenRuntime)' == 'true'">
+    <Error Condition="'$(BundleLocalVfx)' == 'true'" Text="Open builds cannot bundle private runtimes." />
+    <GetFileHash Files="$(XenoFlowPath)" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="XenoFlowBridgeSha256" />
+    </GetFileHash>
+    <ItemGroup>
+      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>XenoFlowBridgeSha256</_Parameter1>
+        <_Parameter2>$(XenoFlowBridgeSha256)</_Parameter2>
+      </AssemblyAttribute>
+    </ItemGroup>
+  </Target>
+  <Target Name="CheckOpenGpuFiles" AfterTargets="Publish" Condition="'$(XenoOpenRuntime)' == 'true'">
+    <ItemGroup>
+      <AllowedGpu Include="$(PublishDir)gpu/XenoFlowBridge.dll" />
+      <AllowedGpu Include="$(PublishDir)gpu/vfg/XenoVfgBridge.dll" Condition="'$(XenoRust)' != 'true'" />
+      <UnexpectedGpu Include="$(PublishDir)gpu/**/*" Exclude="@(AllowedGpu)" />
+    </ItemGroup>
+    <Error Condition="'@(UnexpectedGpu)' != ''" Text="Unexpected GPU files. Use a fresh output directory." />
+  </Target>
+  <ItemGroup Condition="'$(XenoOpenRuntime)' != 'true'">
+    <Content Include="$(XenoGpuPath)" Link="gpu\XenoGpuBridge.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <Content Include="ThirdParty\RTXVideo\nvngx_vsr.dll" Link="gpu\nvngx_vsr.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <Content Include="ThirdParty\RTXVideo\NVIDIA_RTX_Video_SDK_License.pdf" Link="gpu\NVIDIA_RTX_Video_SDK_License.pdf" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
-  <ItemGroup Condition="Exists('Native/bin/dlss/XenoDlssBridge.dll')">
-    <Content Include="Native\bin\dlss\XenoDlssBridge.dll;Native\bin\dlss\nvngx_dlss.dll;Native\bin\dlss\nvngx_dlssg.dll;Native\bin\dlss\NVIDIA_DLSS_LICENSE.txt"
+  <ItemGroup Condition="'$(XenoOpenRuntime)' != 'true' and Exists('$(XenoDlssPath)')">
+    <Content Include="$(XenoDlssPath);Native\bin\dlss\nvngx_dlss.dll;Native\bin\dlss\nvngx_dlssg.dll;Native\bin\dlss\NVIDIA_DLSS_LICENSE.txt"
              Link="gpu\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
-  <ItemGroup Condition="Exists('Native/bin/vfg/XenoVfgBridge.dll')">
-    <Content Include="Native\bin\vfg\XenoVfgBridge.dll" Link="gpu\vfg\XenoVfgBridge.dll"
+  <ItemGroup Condition="('$(XenoOpenRuntime)' != 'true' and Exists('$(XenoVfgPath)')) or ('$(XenoOpenRuntime)' == 'true' and '$(XenoRust)' != 'true')">
+    <Content Include="$(XenoVfgPath)" Link="gpu\vfg\XenoVfgBridge.dll"
              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
-  <ItemGroup Condition="'$(BundleLocalVfx)' == 'true' and Exists('Native/bin/vfg/XenoVfgBridge.dll')">
+  <ItemGroup Condition="'$(BundleLocalVfx)' == 'true' and Exists('$(XenoVfgPath)')">
     <Content Include="Native\bin\vfg\nvngx_vsr.dll;Native\bin\vfg\nvVFXVideoSuperRes.dll"
              Condition="Exists('Native/bin/vfg/nvVFXVideoSuperRes.dll')"
              Link="gpu\vfg\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
@@ -75,8 +149,8 @@
     </ItemGroup>
     <Error Condition="'@(UnexpectedVfx)' != ''" Text="The publish directory contains local NVIDIA Video Effects files. Publish into a clean directory." />
   </Target>
-  <Target Name="EmbedVfgBridgeHash" BeforeTargets="GetAssemblyAttributes" Condition="Exists('Native/bin/vfg/XenoVfgBridge.dll')">
-    <GetFileHash Files="$(MSBuildProjectDirectory)/Native/bin/vfg/XenoVfgBridge.dll" Algorithm="SHA256">
+  <Target Name="EmbedVfgBridgeHash" BeforeTargets="GetAssemblyAttributes" Condition="('$(XenoOpenRuntime)' != 'true' and Exists('$(XenoVfgPath)')) or ('$(XenoOpenRuntime)' == 'true' and '$(XenoRust)' != 'true')">
+    <GetFileHash Files="$(XenoVfgPath)" Algorithm="SHA256">
       <Output TaskParameter="Hash" PropertyName="XenoVfgBridgeSha256" />
     </GetFileHash>
     <ItemGroup>
@@ -86,13 +160,13 @@
       </AssemblyAttribute>
     </ItemGroup>
   </Target>
-  <ItemGroup Condition="Exists('Native/bin/rife/XenoRifeBridge.dll')">
-    <Content Include="Native\bin\rife\XenoRifeBridge.dll;Native\bin\rife\DirectML.dll;Native\bin\rife\onnxruntime.dll;Native\bin\rife\onnxruntime_providers_shared.dll;Native\bin\rife\rife_v4.26.onnx;Native\bin\rife\rife_v4.22_lite.onnx;Native\bin\rife\*-LICENSE.txt;Native\bin\rife\*-NOTICES.txt"
+  <ItemGroup Condition="'$(XenoOpenRuntime)' != 'true' and Exists('$(XenoRifePath)')">
+    <Content Include="$(XenoRifePath);Native\bin\rife\DirectML.dll;Native\bin\rife\onnxruntime.dll;Native\bin\rife\onnxruntime_providers_shared.dll;Native\bin\rife\rife_v4.26.onnx;Native\bin\rife\rife_v4.22_lite.onnx;Native\bin\rife\*-LICENSE.txt;Native\bin\rife\*-NOTICES.txt"
              Link="gpu\rife\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
-  <Target Name="EmbedRifeBridgeHash" BeforeTargets="GetAssemblyAttributes" Condition="Exists('Native/bin/rife/XenoRifeBridge.dll')">
-    <GetFileHash Files="$(MSBuildProjectDirectory)/Native/bin/rife/XenoRifeBridge.dll" Algorithm="SHA256">
+  <Target Name="EmbedRifeBridgeHash" BeforeTargets="GetAssemblyAttributes" Condition="'$(XenoOpenRuntime)' != 'true' and Exists('$(XenoRifePath)')">
+    <GetFileHash Files="$(XenoRifePath)" Algorithm="SHA256">
       <Output TaskParameter="Hash" PropertyName="XenoRifeBridgeSha256" />
     </GetFileHash>
     <ItemGroup>
@@ -102,8 +176,8 @@
       </AssemblyAttribute>
     </ItemGroup>
   </Target>
-  <Target Name="EmbedDlssBridgeHash" BeforeTargets="GetAssemblyAttributes" Condition="Exists('Native/bin/dlss/XenoDlssBridge.dll')">
-    <GetFileHash Files="$(MSBuildProjectDirectory)/Native/bin/dlss/XenoDlssBridge.dll" Algorithm="SHA256">
+  <Target Name="EmbedDlssBridgeHash" BeforeTargets="GetAssemblyAttributes" Condition="'$(XenoOpenRuntime)' != 'true' and Exists('$(XenoDlssPath)')">
+    <GetFileHash Files="$(XenoDlssPath)" Algorithm="SHA256">
       <Output TaskParameter="Hash" PropertyName="XenoDlssBridgeSha256" />
     </GetFileHash>
     <ItemGroup>
@@ -117,8 +191,8 @@
     <Error Condition="('%(RuntimeFramework.FrameworkName)' == 'Microsoft.NETCore.App' or '%(RuntimeFramework.FrameworkName)' == 'Microsoft.WindowsDesktop.App') and '%(RuntimeFramework.Version)' != '' and $([MSBuild]::VersionLessThan('%(RuntimeFramework.Version)', '$(MinimumRuntimePatch)'))"
            Text="Xeno Capture requires .NET $(MinimumRuntimePatch) or later. Update the .NET SDK or remove the older runtime override." />
   </Target>
-  <Target Name="EmbedGpuBridgeHash" BeforeTargets="GetAssemblyAttributes">
-    <GetFileHash Files="$(MSBuildProjectDirectory)/Native/bin/XenoGpuBridge.dll" Algorithm="SHA256">
+  <Target Name="EmbedGpuBridgeHash" BeforeTargets="GetAssemblyAttributes" Condition="'$(XenoOpenRuntime)' != 'true'">
+    <GetFileHash Files="$(XenoGpuPath)" Algorithm="SHA256">
       <Output TaskParameter="Hash" PropertyName="XenoGpuBridgeSha256" />
     </GetFileHash>
     <ItemGroup>

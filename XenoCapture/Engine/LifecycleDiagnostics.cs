@@ -155,7 +155,11 @@ internal static class LifecycleDiagnostics
         }
         Mark("audioConcurrentStopCycles", 3);
         var notStarted = new Recorder(new(Path.Combine(directory, "unused.mp4"), 320, 180, 320, 180, 30, 1, 4_000_000, 0, 0));
+        int beforeStop = Packet.LiveBuffers;
+        using (var pending = new Packet(4, false, 1, 1) { Time = Clock.Now, Duration = 333_333 })
+            notStarted.Submit(pending);
         await Task.WhenAll(notStarted.Stop(), notStarted.Stop()); await ExpectCancelled(notStarted.Start());
+        if (Packet.LiveBuffers != beforeStop) throw new InvalidOperationException("Stopping an unstarted recorder leaked its packet.");
         Mark("recordingStopBeforeStart", "pass");
         await CheckExistingRecording(directory);
         Mark("existingRecordingPreserved", "pass");
@@ -191,6 +195,14 @@ internal static class LifecycleDiagnostics
             await Task.WhenAll(idle.DiagnosticClose(), idle.DiagnosticClose()).WaitAsync(TimeSpan.FromSeconds(3));
         }
         Mark("idleWindowRepeatedCloseCycles", 4);
+        var closed = new MainWindow(false, false, null) { ShowActivated = false };
+        var observed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        closed.Closed += (_, _) => observed.TrySetResult();
+        closed.Show();
+        closed.Close();
+        await observed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Require(closed.DiagnosticClose().IsCompletedSuccessfully, "Missed a completed window close.");
+        Mark("lateCloseObserver", "pass");
         var startupBackend = new TestCaptureBackend(delayOpen: true); int opened = 0;
         var starting = new MainWindow(false, false, (_, _) => { Interlocked.Increment(ref opened); return new CaptureStream(() => startupBackend, TimeSpan.FromSeconds(1)); }) { ShowActivated = false };
         starting.Show(); starting.DiagnosticPrepareInput(withAudio: true); Task startup = starting.DiagnosticConnect(); await startupBackend.OpenEntered.Task;

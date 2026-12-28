@@ -33,6 +33,17 @@ internal sealed unsafe partial class D3DPreview
         public GpuSurface(D3DPreview owner, int width, int height, bool conversionTarget, uint format = 28)
         {
             Width = width; Height = height;
+#if XENO_RUST
+            var desc = new TextureDesc
+            {
+                Width = (uint)width, Height = (uint)height, Mips = 1, ArraySize = 1, Format = format,
+                Samples = 1, Bind = conversionTarget ? 0x28u : 0x88u
+            };
+            Native.Hr(RustCore.xeno_surface(owner.device.P, desc, 1, out var surface));
+            Texture = new(surface.Texture);
+            View = new(surface.View);
+            Attachment = new(surface.Attachment);
+#else
             try
             {
                 Texture = owner.Texture(width, height, format, 0, conversionTarget ? 0x28u : 0x88u, 0);
@@ -42,6 +53,7 @@ internal sealed unsafe partial class D3DPreview
                 Native.Hr(((delegate* unmanaged[Stdcall]<nint, nint, nint, nint*, int>)owner.device.Slot(slot))(owner.device.P, Texture.P, 0, &p)); Attachment = new(p);
             }
             catch { Dispose(); throw; }
+#endif
         }
         public void Dispose() { Attachment?.Dispose(); View?.Dispose(); Texture?.Dispose(); }
     }

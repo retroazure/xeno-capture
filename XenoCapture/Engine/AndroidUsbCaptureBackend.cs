@@ -121,6 +121,9 @@ internal sealed class AndroidUsbCaptureBackend(bool detectUsb = true, bool playA
 
     internal ProcessStartInfo CreatePreviewProcess(string title)
     {
+#if XENO_RUST
+        var (size, fps, bitrate) = RustCore.Phone(profile);
+#else
         var (size, fps, bitrate) = profile switch
         {
             AndroidPreviewProfile.Smooth => ("1280", "60", "5M"),
@@ -128,6 +131,7 @@ internal sealed class AndroidUsbCaptureBackend(bool detectUsb = true, bool playA
             AndroidPreviewProfile.DynamicFps => ("1280", (string?)null, "8M"),
             _ => ("1280", "30", "4M")
         };
+#endif
         // Windows Graphics Capture needs a rendered window. Keep the helper beyond the desktop.
         var preview = HelperProcess("scrcpy.exe", "--select-usb", "--no-control",
             "--no-clipboard-autosync", "--force-adb-forward", "--window-borderless", "--window-x=30000", "--window-y=30000",

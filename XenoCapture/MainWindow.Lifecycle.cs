@@ -147,7 +147,9 @@ public partial class MainWindow
         if (mayClose) return; e.Cancel = true; if (closing) return;
         closing = true; sessions.Close(); ++modeRequest; IsEnabled = false; FlushSettings();
         if (discoverHardware) _ = interfaceSounds.SilenceAsync();
-        await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.Background);
+        // Return from the cancellable Closing event before requesting the final
+        // close. A busy render/input queue must not starve teardown.
+        await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.Normal);
         try { await Disconnect(); }
         catch (Exception) { /* Close still releases the remaining managed UI resources below. */ }
         finally

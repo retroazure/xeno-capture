@@ -369,6 +369,12 @@ void CommitCounts(uint thread) {
         float2 delta = FlowSize / SourceSize;
         float2 pa = uv - delta * Alpha, pb = pa + delta;
         float3 before = A[id.xy].rgb, after = B[id.xy].rgb;
+        // A repeating glyph can match the pan at both displaced endpoints.
+        // Preserve the original pixels before the final presentation warp.
+        if ((Flags & 1u) && all(before == after)) {
+            Output0[id.xy] = float4(before, 1);
+            return;
+        }
         float3 a = A.SampleLevel(LinearClamp, pa, 0).rgb;
         float3 b = B.SampleLevel(LinearClamp, pb, 0).rgb;
         bool validA = all(abs(pa - .5) <= .5 - .5 / SourceSize);

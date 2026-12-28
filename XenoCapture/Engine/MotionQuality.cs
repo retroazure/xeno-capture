@@ -37,6 +37,9 @@ internal static class MotionQualityPolicy
 {
     internal static MotionQuality ForPhase(MotionQuality quality, int step, int multiplier)
     {
+#if XENO_RUST
+        return RustCore.xeno_quality(quality, step, multiplier);
+#else
         // The middle is farthest from the real frames. Break ties in favor
         // of the later phase (for example 2/3 at 3×), so only one gets priority.
         bool central = step == (multiplier + 1) / 2;
@@ -48,5 +51,6 @@ internal static class MotionQualityPolicy
             MotionQuality.Low or MotionQuality.Medium or MotionQuality.High => quality,
             _ => MotionQuality.Auto
         };
+#endif
     }
 }

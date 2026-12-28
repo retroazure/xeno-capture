@@ -8,12 +8,17 @@ namespace XenoCapture;
 
 public partial class MainWindow
 {
-    static string SettingsPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "XenoCapture", "settings.json");
+    static string OriginalSettings => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "XenoCapture", "settings.json");
+#if XENO_RUST
+    static string SettingsPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "XenoCaptureRust", "settings.json");
+#else
+    static string SettingsPath => OriginalSettings;
+#endif
     static string LegacySettingsPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ArcCapture", "settings.json");
 
     void LoadSettings()
     {
-        var settings = ReadPreferences(SettingsPath, LegacySettingsPath);
+        var settings = ReadPreferences(SettingsPath, File.Exists(OriginalSettings) ? OriginalSettings : LegacySettingsPath);
         if (settings != null) ApplyStartupPreferences(settings);
         UpdateFolderLabel();
     }
@@ -25,8 +30,12 @@ public partial class MainWindow
     {
         try
         {
+#if XENO_RUST
+            using var file = RustCore.LoadSettings(current, legacy);
+#else
             using var file = new FileStream(File.Exists(current) ? current : legacy, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             if (file.Length > 64 * 1024) return null;
+#endif
             using var reader = new StreamReader(file);
             return JsonSerializer.Deserialize<Preferences>(reader.ReadToEnd());
         }
@@ -55,6 +64,10 @@ public partial class MainWindow
 
     void ApplyPreferences(Preferences settings)
     {
+        var rows = new PlaybackChoices(settings.Resolution, settings.Bitrate, settings.HudArea, settings.HudRegions,
+            settings.Upscaling, settings.Interpolation, settings.MotionQuality, settings.MediumFlowHeight,
+            settings.DuplicateFrames, settings.AiResolution, settings.SecondHeight, settings.SecondModel,
+            settings.AiQuality, settings.AiModel, settings.PlaybackProfile).Rows(settings.Capped30Game);
         PlaybackProfile.SelectedIndex = (int)PlaybackMode.Custom;
         ApplyTheme(settings.LightTheme);
         SoundsToggle.IsChecked = settings.InterfaceSounds;
@@ -65,8 +78,8 @@ public partial class MainWindow
         folder = RecordingFolderFromPreferences(settings.Folder) ?? folder;
         preferredVideo = settings.Video;
         preferredAudio = settings.Audio;
-        OutputResolution.SelectedIndex = Math.Clamp(settings.Resolution, 0, 3);
-        Bitrate.SelectedIndex = Math.Clamp(settings.Bitrate, 0, 3);
+        OutputResolution.SelectedIndex = rows.Resolution;
+        Bitrate.SelectedIndex = rows.Bitrate;
         Sharpness.Value = Math.Clamp(settings.Sharpness, 0, 1);
         EffectStrength.Value = Math.Clamp(settings.EffectStrength, 0, 1);
         var dlss = DlssSettings.Validate(settings.DlssModel, settings.DlssTarget, settings.DlssQuality,
@@ -82,8 +95,8 @@ public partial class MainWindow
         RefineEdges.IsChecked = settings.RefineEdges;
         RepairBorders.IsChecked = settings.RepairBorders;
         ReduceFlicker.IsChecked = settings.ReduceFlicker;
-        HudArea.SelectedIndex = settings.HudArea is >= 0 and <= 6 ? settings.HudArea : 0;
-        int regions = settings.HudRegions is >= 0 and <= 31 ? settings.HudRegions : 0;
+        HudArea.SelectedIndex = rows.Hud;
+        int regions = rows.Regions;
         HudCenter.IsChecked = (regions & 1) != 0;
         HudUpperLeft.IsChecked = (regions & 2) != 0;
         HudUpperRight.IsChecked = (regions & 4) != 0;
@@ -94,23 +107,23 @@ public partial class MainWindow
         HoldSubtitles.IsChecked = settings.HoldSubtitles;
         AutoHud.IsChecked = settings.AutoHud;
         SmartSr.IsChecked = settings.SmartSr;
-        PreviewUpscaling.SelectedIndex = settings.Upscaling is >= 0 and <= (int)PreviewUpscaler.Dlaa ? settings.Upscaling : 0;
-        PreviewFrameGeneration.SelectedIndex = FrameGenerationPolicy.SelectionIndex((FrameGenerationMode)settings.Interpolation);
-        MotionQualityChoice.SelectedIndex = settings.MotionQuality is >= 0 and <= (int)MotionQuality.MediumLow ? settings.MotionQuality : 0;
-        VfgFlowChoice.SelectedIndex = settings.MediumFlowHeight switch { 720 => 1, 864 => 2, 1080 => 3, _ => 0 };
-        DuplicateFrames.SelectedIndex = settings.DuplicateFrames is >= 0 and <= 3 ? settings.DuplicateFrames
-            : settings.Capped30Game ? (int)DuplicateMode.HalfRate : (int)DuplicateMode.Automatic;
+        PreviewUpscaling.SelectedIndex = rows.Upscaler;
+        PreviewFrameGeneration.SelectedIndex = rows.Generation;
+        FrameWarpToggle.IsChecked = settings.WarpWithGeneration;
+        MotionQualityChoice.SelectedIndex = rows.Quality;
+        VfgFlowChoice.SelectedIndex = rows.Flow;
+        DuplicateFrames.SelectedIndex = rows.Duplicates;
         SourcePacingToggle.IsChecked = settings.SmoothSourcePacing;
         SteadyFullscreenPacingToggle.IsChecked = settings.SteadyFullscreenPacing;
-        AiVideoResolution.SelectedIndex = Math.Max(0, Array.IndexOf(AiVideoSettings.Heights, settings.AiResolution));
+        AiVideoResolution.SelectedIndex = rows.First;
         AiPrescale.SelectedValue = AiVideoSettings.ValidPrescale(settings.AiPrescale);
-        SecondResolution.SelectedIndex = Math.Max(0, Array.IndexOf(AiVideoSettings.Heights, settings.SecondHeight) - 2);
-        SecondModel.SelectedIndex = settings.SecondModel is >= 0 and <= 5 ? settings.SecondModel : 1;
-        AiVideoQuality.SelectedIndex = settings.AiQuality is >= 1 and <= 4 ? settings.AiQuality - 1 : 2;
+        SecondResolution.SelectedIndex = rows.Second;
+        SecondModel.SelectedIndex = rows.Tier;
+        AiVideoQuality.SelectedIndex = rows.Level;
         StreamingQuality.SelectedIndex = settings.AiQuality == 4 ? 1 : 0;
-        AiModel.SelectedIndex = settings.AiModel is >= 0 and <= (int)VideoModel.Denoise ? settings.AiModel : 0;
+        AiModel.SelectedIndex = rows.Model;
         AiVideoToggle.IsChecked = settings.AiEnabled;
-        PlaybackProfile.SelectedIndex = settings.PlaybackProfile is >= 1 and <= 3 ? settings.PlaybackProfile : 0;
+        PlaybackProfile.SelectedIndex = rows.Profile;
         UpdateFolderLabel();
     }
     Preferences CurrentPreferences()
@@ -128,6 +141,7 @@ public partial class MainWindow
             EffectStrength: EffectStrength.Value,
             Upscaling: (int)(previewBeforePhone?.Upscaler ?? SelectedUpscaler),
             Interpolation: (int)motion.Generation,
+            WarpWithGeneration: FrameWarpToggle.IsChecked == true,
             MotionQuality: (int)SelectedMotionQuality,
             MediumFlowHeight: SelectedMediumFlow,
             DlssModel: dlss.Model, DlssTarget: dlss.Target, DlssQuality: dlss.Quality,
@@ -175,6 +189,9 @@ public partial class MainWindow
         if (preferenceFile == null) return;
         try
         {
+#if XENO_RUST
+            RustCore.SaveSettings(preferenceFile, JsonSerializer.SerializeToUtf8Bytes(CurrentPreferences()));
+#else
             string directory = Path.GetDirectoryName(preferenceFile)!;
             Directory.CreateDirectory(directory);
             string temporary = Path.Combine(directory, Path.GetRandomFileName());
@@ -190,6 +207,7 @@ public partial class MainWindow
                 created = false;
             }
             finally { if (created) File.Delete(temporary); }
+#endif
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -208,5 +226,5 @@ public partial class MainWindow
         int SecondHeight = 0, int SecondModel = 1, int HudArea = 0, bool HoldSubtitles = false,
         int MediumFlowHeight = 540, bool AutoHud = false, bool SmartSr = false,
         int HudRegions = 0, bool RestoreHud = false, int DuplicateFrames = -1, int PlaybackProfile = 0,
-        bool ProtectHudText = true);
+        bool ProtectHudText = true, bool WarpWithGeneration = false);
 }

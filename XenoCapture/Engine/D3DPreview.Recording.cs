@@ -89,7 +89,10 @@ internal sealed unsafe partial class D3DPreview
             var output = new PreparedOutput(view, null, parameters, source.Width, source.Height, false, false);
             renderer.DrawPrepared(output, renderer.FittedViewport(source.Width, source.Height), pixelOverride: shader);
             renderer.UnbindRenderTarget();
-            renderer.CopyResource(staging, renderer.target!);
+            renderer.CopyTarget(staging);
+#if XENO_RUST
+            RustCore.CopyStaging(renderer.context, staging, pixels);
+#else
             var map = renderer.MapResource(staging, ResourceMap.Read);
             try
             {
@@ -101,6 +104,7 @@ internal sealed unsafe partial class D3DPreview
                         Marshal.Copy(map.Data + (int)(y * map.Pitch), pixels, y * rowBytes, rowBytes);
             }
             finally { renderer.UnmapResource(staging); }
+#endif
             return pixels;
         }
 

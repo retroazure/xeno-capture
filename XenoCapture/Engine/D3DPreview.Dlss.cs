@@ -2,7 +2,6 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 
@@ -17,18 +16,25 @@ internal sealed record DlssSettings(int Model = 0, int Target = 0, int Quality =
     internal static readonly DlssSettings Default = new();
     internal static DlssSettings Validate(int model, int target, int quality, int scaling = 1, int generation = 0,
         int dlaaTarget = 0, int prescale = 0) =>
+#if XENO_RUST
+        RustCore.ValidateDlss(model, target, quality, scaling, generation, dlaaTarget, prescale);
+#else
         new(model is >= 0 and <= 2 ? model : 0, target is >= 0 and <= 6 ? target : 0,
             quality is >= 0 and <= 3 ? quality : 0,
             scaling is >= 0 and <= 2 ? (DlssMotion)scaling : DlssMotion.OpticalFlow,
             generation is >= 0 and <= 2 ? (DlssMotion)generation : DlssMotion.Auto,
             dlaaTarget is >= 0 and <= 8 ? dlaaTarget : 0,
             AiVideoSettings.ValidPrescale(prescale));
+#endif
 
     // Keep the original frames for optical flow. Only the NGX input grid changes.
     internal (int Width, int Height) Input(int w, int h) => AiVideoSettings.InputSize(w, h, Prescale);
 
     internal (int Width, int Height) Output(int w, int h, int fitWidth, int fitHeight, bool dlaa)
     {
+#if XENO_RUST
+        return RustCore.xeno_ngx_target(new(w, h), new(fitWidth, fitHeight), dlaa ? DlaaTarget : Target, dlaa ? 1 : 0).Pair;
+#else
         if (dlaa && DlaaTarget == 0) return (w, h);
         if (!dlaa && Target == 0) return (fitWidth, fitHeight);
         // Keep the existing DLSS preference IDs. DLAA adds 720p and 1080p.
@@ -43,6 +49,7 @@ internal sealed record DlssSettings(int Model = 0, int Target = 0, int Quality =
         double scale = Math.Min((double)maxWidth / w, (double)maxHeight / h);
         if (!dlaa) scale = Math.Max(1, scale);
         return (Math.Max(1, (int)Math.Round(w * scale)), Math.Max(1, (int)Math.Round(h * scale)));
+#endif
     }
 }
 
@@ -77,15 +84,16 @@ internal sealed unsafe partial class D3DPreview
         internal readonly GpuSdk.Destroy Close;
         internal readonly Evaluate Render;
         internal readonly GpuSdk.Destroy Destroy;
-        internal static readonly Lazy<DlssApi> Instance = new(() => new DlssApi());
+        static DlssApi? instance;
+        static object? sync;
+        internal static DlssApi Instance => System.Threading.LazyInitializer.EnsureInitialized(
+            ref instance, ref sync, static () => new DlssApi());
 
         DlssApi()
         {
             var assembly = typeof(DlssApi).Assembly;
-            string expected = assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
-                .FirstOrDefault(attribute => attribute.Key == "XenoDlssBridgeSha256")?.Value
-                ?? throw new InvalidDataException("This build does not include NVIDIA DLSS.");
-            string path = Path.Combine(AppContext.BaseDirectory, "gpu", "XenoDlssBridge.dll");
+            string expected = GpuRuntime.BridgeHash("XenoDlssBridge.dll");
+            string path = Path.Combine(GpuRuntime.Folder, "XenoDlssBridge.dll");
             using var verified = GpuSdk.OpenVerifiedDll(path, expected);
             nint module = NativeLibrary.Load(path, assembly, DllImportSearchPath.System32);
             try
@@ -111,13 +119,13 @@ internal sealed unsafe partial class D3DPreview
     GpuSurface? dlssOutput;
     Com? dlssMotion, dlssCost;
     DlssApi? dlssApi;
-    GpuSdk.Api? dlssFlowApi;
+    GpuSdk.FlowApi? dlssFlowApi;
     sealed class DlssRuntime(nint handle, FileStream model) : IDisposable
     {
         internal readonly nint Handle = handle;
         public void Dispose()
         {
-            DlssApi.Instance.Value.Close(Handle);
+            DlssApi.Instance.Close(Handle);
             model.Dispose();
         }
     }
@@ -137,6 +145,10 @@ internal sealed unsafe partial class D3DPreview
             || before.FullRange != after.FullRange || before.Bt601 != after.Bt601) return true;
         if (before.Time > 0 && after.Time > 0 && (after.Time < before.Time || after.Time - before.Time > 2_500_000))
             return true;
+#if XENO_RUST
+        fixed (byte* a = before.Bytes, b = after.Bytes)
+            return RustCore.xeno_cut(new(a, before), new(b, after)) != 0;
+#else
         int stride = after.Layout.PixelStride();
         var current = after.Bytes;
         var previous = before.Bytes;
@@ -158,6 +170,7 @@ internal sealed unsafe partial class D3DPreview
 
         static int Luma(byte[] pixels, int i, int stride) => stride != 4 ? pixels[i] :
             (19 * pixels[i] + 183 * pixels[i + 1] + 54 * pixels[i + 2]) >> 8;
+#endif
     }
     DlssSize? dlssSize;
     DlssSize? pendingDlssSize;
@@ -176,14 +189,14 @@ internal sealed unsafe partial class D3DPreview
     {
         using var owner = new Com(retained);
         using var apartment = new Apartment();
-        string directory = GpuSdk.Library.Directory;
+        string directory = GpuRuntime.Folder;
         string cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Xeno Capture", "dlss-cache");
         Directory.CreateDirectory(cache);
         var model = GpuSdk.OpenVerifiedDll(Path.Combine(directory, "nvngx_dlss.dll"), DlssRuntimeSha256);
         try
         {
-            uint result = DlssApi.Instance.Value.Open(owner.P, directory, cache, out nint runtime);
+            uint result = DlssApi.Instance.Open(owner.P, directory, cache, out nint runtime);
             if (result != VsrSuccess) throw new RtxVideoUnavailableException($"Start DLSS failed (SDK 0x{result:X8}).");
             return new(runtime, model);
         }
@@ -215,8 +228,8 @@ internal sealed unsafe partial class D3DPreview
 
     void StartDlss(DlssSize size)
     {
-        dlssApi = DlssApi.Instance.Value;
-        dlssFlowApi = GpuSdk.Library;
+        dlssApi = DlssApi.Instance;
+        dlssFlowApi = GpuSdk.FlowLibrary;
         ClearPixelInputs();
         ClearComputeBindings();
         for (int i = 0; i < 2; i++)
@@ -335,7 +348,7 @@ internal sealed unsafe partial class D3DPreview
             ResetDlss();
             Native.Hr(GetDeviceRemovalReason());
             dlssSize = size;
-            DlssStatus = "DLSS unavailable · fallback";
+            DlssStatus = error is DirectoryNotFoundException ? "DLSS · open GPU setup" : "DLSS unavailable · fallback";
             DlssFallbackReason = error.Message;
             return null;
         }

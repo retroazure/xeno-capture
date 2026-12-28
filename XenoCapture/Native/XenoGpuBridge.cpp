@@ -4,7 +4,9 @@
 #include <d3d11_1.h>
 #include <d3d10.h>
 #include <wrl/client.h>
+#ifndef XENO_FLOW_ONLY
 #include <nvsdk_ngx_helpers_vsr.h>
+#endif
 #include <nvOpticalFlowD3D11.h>
 #include <mutex>
 #include <atomic>
@@ -15,9 +17,11 @@
 #include <cmath>
 #include <algorithm>
 using Microsoft::WRL::ComPtr;
+#ifndef XENO_FLOW_ONLY
 static std::mutex ngxLifecycle;
 static std::atomic<bool> ngxQuarantined{false};
 static void NVSDK_CONV QuietLog(const char*, NVSDK_NGX_Logging_Level, NVSDK_NGX_Feature) {}
+#endif
 struct ContextScope {
     ID3D11DeviceContext1* context;ComPtr<ID3DDeviceContextState> previous;
     ContextScope(ID3D11DeviceContext1* c,ID3DDeviceContextState* state):context(c){if(context&&state)context->SwapDeviceContextState(state,&previous);else context=nullptr;}
@@ -29,6 +33,7 @@ static HRESULT CreateIsolatedState(ID3D11Device* device,ID3D11DeviceContext* con
     D3D_FEATURE_LEVEL levels[]={D3D_FEATURE_LEVEL_11_1,D3D_FEATURE_LEVEL_11_0},selected;
     return device1->CreateDeviceContextState(0,levels,2,D3D11_SDK_VERSION,__uuidof(ID3D11Device),&selected,&isolated);
 }
+#ifndef XENO_FLOW_ONLY
 // SDK feature memory must outlive queued inference and the draw reading its output.
 // This fence is used at teardown only; live evaluation remains asynchronous.
 static bool WaitForGpuIdle(ID3D11Device* device,ID3D11DeviceContext* context) noexcept {
@@ -130,6 +135,7 @@ extern "C" __declspec(dllexport) unsigned XenoVsrSynchronize(void* handle) noexc
     ngxQuarantined.store(true);return 0xBAD0A001;
 }
 extern "C" __declspec(dllexport) void XenoVsrDestroy(void* handle) noexcept { try { SafeVsrDelete(static_cast<VsrSession*>(handle)); } catch(...) {} }
+#endif
 struct OpticalFlowSession {
     NV_OF_D3D11_API_FUNCTION_LIST api={}; NvOFHandle handle=nullptr;
     ComPtr<ID3D11Device> device; ComPtr<ID3D11DeviceContext> context;

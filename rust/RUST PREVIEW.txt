@@ -1,0 +1,55 @@
+Xeno Capture 0.10.26
+Rust engine preview for Windows x64
+
+Open XenoCapture.exe. Keep xeno_core.dll, the gpu and android folders and
+the other files together. The executable checks the Rust library before
+startup. Replace the whole folder if the library is missing or mismatched.
+
+For optional RTX Video, DLSS, DLAA, DLSS Frame Generation or RIFE, choose
+GPU setup. Import the gpu folder from Rust Fullscreen Timing or download
+the verified r8 archive. Review the licenses, then install. For VFG, use
+Install VFG under Frame generation. See PRIVACY.md for removal instructions.
+
+This preview uses the existing Windows interface and a Rust playback
+engine in the same process. It is an experimental side-by-side build.
+The usual Xeno Capture executable still works independently.
+
+This build prefers YUY2 at the default resolution and frame rate.
+For MJPG, Windows decodes compressed frames before GPU processing.
+
+This build moves audio playback, recording queues and CPU resizing,
+Android USB transfers, graphics resource setup, monitor selection,
+window placement, worker scheduling and settings storage into Rust.
+The existing WPF interface and several provider adapters remain.
+VFG and Video Effects super resolution need the optional NVIDIA runtime.
+
+For NVIDIA VFG, try 2x first with your normal AI resolution. If Xeno
+misses enough frames, it can move High motion quality to Medium and
+reduce High bitrate SR quality while keeping your selected resolution.
+The playback and AI status lines show what is actually running. You may
+see original video while a replacement model loads. Your saved choices
+stay intact. Changing playback settings or reconnecting retries them.
+
+If delivery is still too slow, Xeno can lower the multiplier or show
+source frames temporarily. A missed deadline does not measure total
+GPU usage. Recording still targets the source frame rate.
+
+On first use the preview reads your existing settings. It saves its own
+settings under %LOCALAPPDATA%\XenoCaptureRust. Your chosen recording
+folder, installed NVIDIA runtime and Android USB authorization are shared.
+Close one preview before using the same capture card in another build.
+
+For original frames, set Frame generation to Off. To try Frame Warp with
+interpolation, choose Custom, select a generator and tick Frame Warp.
+Original frames only disables generation. The standalone Frame Warp mode
+estimates motion from captured video. It has no access to controller input
+or game-engine motion vectors. Switch it off if edges or text drift.
+
+4x requires a sustained 240 presentations per second with 60 fps input.
+When the 240 Hz display cannot sustain it, synchronized playback can
+settle at 2x. The status indicates the active rate. Try 2x or Off if
+you see uneven motion.
+
+This is an unsigned local preview. Windows Application Control may
+block it. Keep Windows protections enabled. Use a trusted signed build
+if your system requires one.

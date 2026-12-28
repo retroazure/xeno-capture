@@ -49,8 +49,7 @@ public partial class MainWindow
             var modes = await Task.Run(() => CaptureDevices.Modes(selected));
             if (request != modeRequest || closing) return;
             VideoModes.ItemsSource = modes;
-            VideoModes.SelectedItem = modes.Where(m => m.Width == 1920 && m.Height == 1080 && m.Fps <= 61).OrderByDescending(m => m.Fps).FirstOrDefault()
-                ?? modes.Where(m => m.Width <= 1920 && m.Fps <= 61).FirstOrDefault() ?? modes.FirstOrDefault();
+            VideoModes.SelectedItem = VideoMode.Preferred(modes);
             if (modes.Count == 0) SetStatus("This device did not report any supported video formats.", true);
         }
         catch (Exception ex) { if (request == modeRequest) SetStatus("Cannot read device formats: " + FriendlyError(ex), true); }
@@ -130,12 +129,16 @@ public partial class MainWindow
         double l = 0, r = 0;
         if (packet.Audio)
         {
+#if XENO_RUST
+            (l, r) = RustCore.Peaks(packet, channels);
+#else
             channels = Math.Clamp(channels, 1, 2);
             for (int i = 0; i + channels * 2 <= packet.Length; i += channels * 2)
             {
                 short a = (short)(packet.Bytes[i] | packet.Bytes[i + 1] << 8); l = Math.Max(l, Math.Abs((double)a) / 32768);
                 short b = channels == 1 ? a : (short)(packet.Bytes[i + 2] | packet.Bytes[i + 3] << 8); r = Math.Max(r, Math.Abs((double)b) / 32768);
             }
+#endif
         }
         // Session retirement and publication share a short gate. No native
         // encoding, rendering or driver shutdown runs while this gate is held.
