@@ -4,6 +4,8 @@ Xeno Capture is an open-source Windows x64 app for viewing and recording HDMI vi
 
 **Frame generation, RTX Video, DLSS and DLAA are experimental preview features.** They process the captured image on the PC, are off by default, and leave recordings and snapshots on their existing paths. Use the standard preview to see the source cadence with the least processing.
 
+[Download the Windows app](https://github.com/retroazure/xeno-capture/releases/latest) · [Build from source](#build-the-windows-app-from-source) · [Start playing](#start-playing)
+
 ## Optional GPU setup
 
 The base app supports HDMI preview, recording, image scaling, standard motion modes and driver-backed optical flow. Keep the supplied **gpu** folder with Xeno. The Rust build needs only its small optical-flow bridge there. GPU setup is optional. It does not change your playback settings.
@@ -198,6 +200,8 @@ Audio starts off each session. **Phone output** is available on Android 11 or ne
 
 Phone preview defaults to **Responsive**, which caps the long edge at 1280 pixels, the frame rate at 30 FPS, and requests a 4 Mbps video bitrate. **Smooth** raises the cap to 60 FPS at 1280 pixels. **High detail** allows up to 1920 pixels at 60 FPS. **Dynamic FPS** uses a 1280-pixel long edge and requests 8 Mbps. It lets compatible phones deliver more than 60 FPS when the app is updating quickly. The actual rate depends on the phone, its encoder, and Windows capture and display timing. Pick the profile before starting the USB session. Each phone connection starts with **Standard · Fast scaling** and AI upscaling off. [scrcpy video settings](https://github.com/Genymobile/scrcpy/blob/v5.0.1/doc/video.md#size)
 
+Xeno verifies the Android helpers in a per-user session directory and makes the directory read-only for that session. Windows system DLLs take priority when the helpers start.
+
 The Android helper uses zero added video buffering. With frame generation and display sync off, both views display the latest available phone frame as soon as the presentation slot is ready. [scrcpy video buffering](https://github.com/Genymobile/scrcpy/blob/v5.0.1/doc/video.md#buffering)
 
 ## Included features
@@ -221,11 +225,67 @@ The app keeps at most one pending capture packet. Optional interpolation keeps t
 
 Video is SDR and 8-bit, with one video input and one mono or stereo audio input. Audio monitoring uses shared-mode WASAPI. Recording uses Windows H.264/AAC encoders, requesting hardware encoding when available. Encoder support for high resolutions/frame rates varies. Upscaling recordings to 1080p or larger uses GPU bicubic scaling when available, with a CPU fallback. Downscaling keeps the CPU prefilter. Heavy settings can skip recorded frames if the encoder falls behind. Audio/video timestamps use the host clock; device latency and long-session drift still need hardware validation.
 
-## Build and diagnostics
+## Build the Windows app from source
 
-Use `XenoCapture.exe --render-benchmark <folder> --compare-frames` to compare full scans with duplicate detection on synthetic 1080p and 4K frames. Times are median microseconds per comparison across five batches. A matching center sample always requires full-frame verification. These CPU timings exclude GPU and display latency.
+Use [build.ps1](build.ps1) to compile the Rust playback engine, native optical-flow bridge and WPF desktop app together. The standalone build includes the .NET runtime. You can build and run it without a proprietary GPU SDK or a signing certificate.
 
-Install .NET SDK 10.0.405 or later, Visual Studio C++ x64 build tools, a Windows SDK and stable Rust for Windows MSVC. Run `./build.ps1 -Rust -Standalone` for the open package in `artifacts/rust-open-standalone`. The managed reference build uses `./build.ps1 -Standalone`. Omit `-Standalone` for a framework-dependent build requiring .NET Desktop Runtime 10.0.16 or later. These default builds compile the driver bridge without proprietary SDKs. The .NET SDK may download official Windows SDK and .NET runtime packs. Use a fresh output directory when changing package options.
+### 1. Install the build tools
+
+On Windows x64, install the following tools, then open a new PowerShell window.
+
+- [Git for Windows](https://git-scm.com/downloads/win) to clone the repository.
+- [.NET 10 SDK for Windows x64](https://dotnet.microsoft.com/en-us/download/dotnet/10.0), version 10.0.405 or later in the 10.0 series. Choose the **SDK** download.
+- [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/). Select **Desktop development with C++** and include the MSVC x64/x86 tools and a Windows 10 or 11 SDK.
+- [Rust via rustup](https://rustup.rs/). Use the stable **x86_64-pc-windows-msvc** toolchain.
+
+### 2. Get the source
+
+```powershell
+git clone https://github.com/retroazure/xeno-capture.git
+Set-Location -LiteralPath .\xeno-capture
+```
+
+If you already have the source, open PowerShell in the folder containing `build.ps1` and skip the clone.
+
+### 3. Build the app
+
+Choose **one** of the two builds below. The first build may download .NET and Windows SDK packages.
+
+**With Android USB support** (same features as the R9 release), download [scrcpy-win64-v5.0.1.zip](https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-win64-v5.0.1.zip) to your Downloads folder. Leave it zipped. The build script checks the archive's SHA-256 before copying the Android helpers.
+
+```powershell
+$scrcpy = Join-Path $HOME 'Downloads\scrcpy-win64-v5.0.1.zip'
+.\build.ps1 -Rust -Standalone -AndroidUsbArchive $scrcpy
+```
+
+**For capture cards only**, skip the scrcpy download and run this command.
+
+```powershell
+.\build.ps1 -Rust -Standalone
+```
+
+### 4. Launch Xeno Capture
+
+A successful build prints `Verified open package` and the path to the executable. Run this command from the repository root.
+
+```powershell
+.\artifacts\rust-open-standalone\XenoCapture.exe
+```
+
+Choose **Try a test signal** to check the preview without a capture card. For optional AI and frame generation features, see [GPU setup](#optional-gpu-setup) and [NVIDIA Video Effects](#optional-nvidia-video-effects).
+
+**To move or share the app**, copy or ZIP the entire `artifacts\rust-open-standalone` folder. Keep `xeno_core.dll`, `gpu` and the optional `android` folder beside `XenoCapture.exe`. The app checks the Rust engine at startup. Mixing files from different builds can prevent it from launching.
+
+### Rebuilding and other configurations
+
+Close the app before rebuilding. If you switch Android support on or off, rename the previous output folder first so the package check starts with a clean folder. If PowerShell cannot find `dotnet` or `cargo`, reopen it after installation and check `dotnet --list-sdks` and `rustc -vV`.
+
+| Build | PowerShell command | Output folder |
+| --- | --- | --- |
+| Rust with .NET installed separately | `.\build.ps1 -Rust` | `artifacts\rust-open-portable` |
+| Managed reference with .NET included | `.\build.ps1 -Standalone` | `artifacts\open-standalone` |
+
+The framework-dependent Rust build requires the Windows x64 .NET Desktop Runtime 10.0.16 or a later 10.0 patch. See the [Rust build and test guide](rust/README.md#build-and-test) for engine checks and comparisons.
 
 ### Private legacy GPU build
 
@@ -237,9 +297,9 @@ Only for developers rebuilding older combined packages with `-LegacyGpu`, use MS
 4. For RIFE, extract Microsoft.ML.OnnxRuntime.DirectML 1.24.4 and Microsoft.AI.DirectML 1.15.4 into a shared staging folder. Keep the ONNX license as LICENSE and DirectML license as LICENSE.txt. Save each package's third-party notices under the names in `tools/Build-RifeBridge.ps1`. Include [Practical-RIFE's license](https://github.com/hzwer/Practical-RIFE/blob/main/LICENSE) as RIFE-LICENSE.txt and the [vs-mlrt models](https://github.com/AmusementClub/vs-mlrt/releases/tag/external-models) under `rife_v2`. Run `./tools/Build-RifeBridge.ps1 -SdkRoot <staging-folder>`. Both scripts build local optional components before publishing.
 5. Run `./tools/Build-VfgBridge.ps1` to compile Xeno’s native bridge. Legacy builds include this bridge in `gpu/vfg`. Use a clean publish directory. For local testing with an authorized runtime, the optional `-Runtime <runtime-folder> -Licenses <notices-folder>` arguments stage verified files. Only an explicit `dotnet publish` with `-p:BundleLocalVfx=true` includes those files. Keep this local package private unless you have confirmed redistribution rights.
 
-### Phone support and tests
+## Build and diagnostics
 
-For Android USB support, download the [official scrcpy 5.0.1 Windows x64 ZIP](https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1) and pass its path to `./build.ps1 -Rust -Standalone -AndroidUsbArchive <zip-path>`. The script verifies the ZIP before staging the `android` folder. Keep that folder next to the executable. Xeno Capture copies the expected files to a per-user session directory, verifies the copies, and makes the directory read-only for the session. Windows system DLLs take priority when the helpers start.
+Use `XenoCapture.exe --render-benchmark <folder> --compare-frames` to compare full scans with duplicate detection on synthetic 1080p and 4K frames. Times are median microseconds per comparison across five batches. A matching center sample always requires full-frame verification. These CPU timings exclude GPU and display latency.
 
 Use `tools/Build-FrameShaders.ps1` to rebuild preview and compute bytecode after shader edits.
 
