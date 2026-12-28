@@ -139,10 +139,14 @@ internal sealed class FullscreenWindowPop
         rendering = true;
     }
 
+    internal static Rectangle? WindowBounds(nint hwnd) =>
+        GetWindowRect(hwnd, out var bounds)
+            ? Rectangle.FromLTRB(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom)
+            : null;
+
     internal async Task<bool> PlayExitAsync(Rectangle target)
     {
-        if (!GetWindowRect(hwnd, out var bounds)) return false;
-        var window = Rectangle.FromLTRB(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom);
+        if (WindowBounds(hwnd) is not { } window) return false;
         var start = RegionActive
             ? Rectangle.FromLTRB(window.X + previous.Left, window.Y + previous.Top, window.X + previous.Right, window.Y + previous.Bottom)
             : window;
@@ -216,9 +220,8 @@ internal sealed class FullscreenWindowPop
     {
         if (dockWindow != window)
         {
-            if (!WindowPlacement.TryPosition(hwnd, window) || !GetWindowRect(hwnd, out var actual)) return false;
             // A DPI change can reposition a moving window. Retry on the next composition tick.
-            if (Rectangle.FromLTRB(actual.Left, actual.Top, actual.Right, actual.Bottom) != window) return false;
+            if (!WindowPlacement.TryPosition(hwnd, window) || WindowBounds(hwnd) != window) return false;
             dockWindow = window;
             DockWindowMoves++;
         }

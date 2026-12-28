@@ -310,6 +310,13 @@ public partial class MainWindow
                 exit: _ => SendDiagnosticWindowMessage(main.embeddedPreview.Handle, 0x0100, 122, 0));
             var reducedMotion = await CheckFullscreenEntry(false, secondDisplay?.Bounds,
                 exit: _ => PressShortcut(System.Windows.Input.Key.F11));
+            main.WindowState = WindowState.Maximized;
+            await Task.Delay(350);
+            await CheckFullscreenEntry(true, interruptEntry: true);
+            await CheckFullscreenEntry(false);
+            Require(main.WindowState == WindowState.Maximized, "Interrupted or reduced-motion exit lost maximized state.");
+            main.WindowState = WindowState.Normal;
+            await Task.Delay(350);
             await main.CheckWindowChrome(_ => { });
             await Task.Run(PreviewDiagnostics.Run);
             await CheckFullscreenClose();
@@ -487,10 +494,40 @@ public partial class MainWindow
             {
                 await WaitForFrames(before);
                 var player = main.embeddedPreview;
-                foreach (var screen in System.Windows.Forms.Screen.AllScreens)
+                var screens = System.Windows.Forms.Screen.AllScreens;
+                var hwnd = new WindowInteropHelper(main).Handle;
+                var placement = UI.WindowPlacement.Capture(hwnd);
+                foreach (var screen in screens) await MeasureExit(screen);
+
+                // A maximized owner first returns to Normal for fullscreen.
+                // Its original restore rectangle and preview must both survive.
+                foreach (var screen in screens)
                 {
+                    var area = screen.WorkingArea;
+                    UI.WindowPlacement.Position(hwnd, new System.Drawing.Rectangle(area.X + 20, area.Y + 20,
+                        Math.Min(1240, area.Width - 40), Math.Min(850, area.Height - 40)));
+                    main.WindowState = WindowState.Maximized;
+                    await Task.Delay(350);
+                    await MeasureExit(screen);
+                    var other = screens.FirstOrDefault(item => item.DeviceName != screen.DeviceName);
+                    if (other != null) await MeasureExit(other);
+                    main.WindowState = WindowState.Normal;
+                    placement.Restore(hwnd, minimized: false);
+                    await Task.Delay(350);
+                }
+
+                async Task MeasureExit(System.Windows.Forms.Screen screen)
+                {
+                    main.UpdateLayout();
+                    var state = main.WindowState;
+                    var target = main.EmbeddedPreviewBounds() ?? throw new InvalidOperationException("No preview to return to.");
+                    bool sameDisplay = screen.Bounds.Contains(target);
+                    var restore = main.RestoreBounds;
+                    var video = player.Handle;
                     await main.DiagnosticFullscreenOnDisplay(screen.Bounds);
                     await Task.Delay(500);
+                    var surface = UI.FullscreenWindowPop.WindowBounds(video);
+                    Require(surface == screen.Bounds, $"Expected full {screen.Bounds} for {state}, got {surface}.");
                     var motion = main.fullscreen!.Motion!;
                     int previousUpdates = motion.RegionUpdates;
                     var samples = new System.Collections.Generic.List<(long At, long Source)>(160);
@@ -513,8 +550,21 @@ public partial class MainWindow
                     Require(distinctFrames >= 3, "The preview froze while returning from fullscreen.");
                     var gaps = samples.Zip(samples.Skip(1), (a, b) => (b.At - a.At) / 10000.0).Order().ToArray();
                     double Percentile(double p) => gaps[(int)Math.Ceiling(p * gaps.Length) - 1];
+                    var first = main.EmbeddedPreviewBounds();
+                    await Task.Delay(250);
+                    var settled = main.EmbeddedPreviewBounds();
+                    Require(main.WindowState == state && new WindowInteropHelper(main).Handle == hwnd && player.Handle == video,
+                        $"Fullscreen exit lost the {state} state or changed the share target.");
+                    Require(motion.FirstDockBounds is { } start && start.Size != target.Size && (motion.DockWindowMoves == 0) == sameDisplay,
+                        $"The {state} exit skipped the animation or moved the window unexpectedly.");
+                    Require(target == motion.LandingBounds && first == target && settled == target,
+                        $"Preview moved on {state} exit. Expected {target}, landed {motion.LandingBounds}, first {first}, settled {settled}.");
+                    Require(state != WindowState.Maximized || main.RestoreBounds == restore,
+                        $"Maximized exit changed RestoreBounds from {restore} to {main.RestoreBounds}.");
                     runs.Add(new
                     {
+                        state = state.ToString(), sameDisplay,
+                        preview = target.ToString(), windowMoves = motion.DockWindowMoves,
                         screen.Bounds.Width, screen.Bounds.Height, hz = DisplayTiming.RefreshRateForDevice(screen.DeviceName),
                         presents = samples.Count, distinctFrames, durationMs = gaps.Sum(),
                         regionUpdates = motion.RegionUpdates - previousUpdates,

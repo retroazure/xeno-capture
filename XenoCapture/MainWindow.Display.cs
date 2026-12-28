@@ -90,6 +90,7 @@ public partial class MainWindow
     sealed class FullscreenSession
     {
         internal readonly WindowPlacement Placement;
+        internal readonly bool WasMaximized;
         internal readonly System.Drawing.Rectangle? Landing;
         internal readonly Func<System.Drawing.Rectangle> Display;
         internal readonly double MinWidth, MinHeight;
@@ -102,10 +103,36 @@ public partial class MainWindow
         internal FullscreenSession(MainWindow window, Func<System.Drawing.Rectangle> display)
         {
             Placement = WindowPlacement.Capture(new WindowInteropHelper(window).Handle);
+            WasMaximized = window.WindowState == WindowState.Maximized;
             Landing = window.EmbeddedPreviewBounds();
             Display = display;
             MinWidth = window.MinWidth;
             MinHeight = window.MinHeight;
+        }
+    }
+
+    // Fullscreen already animates the live video. Windows would otherwise
+    // add its own restore/maximize zoom when we change the saved placement.
+    // Scope this to the synchronous placement change on Xeno's window.
+    readonly struct FullscreenPlacementScope : IDisposable
+    {
+        const uint TransitionsForceDisabled = 3; // DWMWA_TRANSITIONS_FORCEDISABLED
+        readonly nint window;
+
+        internal FullscreenPlacementScope(MainWindow owner, FullscreenSession state)
+        {
+            if (!state.WasMaximized || owner.WindowState == WindowState.Minimized) return;
+            var hwnd = new WindowInteropHelper(owner).Handle;
+            int disable = 1;
+            if (DwmSetWindowAttribute(hwnd, TransitionsForceDisabled, ref disable, sizeof(int)) >= 0)
+                window = hwnd;
+        }
+
+        public void Dispose()
+        {
+            if (window == 0) return;
+            int disable = 0;
+            _ = DwmSetWindowAttribute(window, TransitionsForceDisabled, ref disable, sizeof(int));
         }
     }
 
@@ -143,6 +170,7 @@ public partial class MainWindow
         FeedbackPopup.IsOpen = false;
         AppLayout.Visibility = Visibility.Collapsed;
         PlayerLayout.Background = Brushes.Black;
+        using var placement = new FullscreenPlacementScope(this, state);
         if (WindowState != WindowState.Normal) WindowState = WindowState.Normal;
         MinWidth = MinHeight = 0;
         // WindowChrome already extends the client area across the title bar.
@@ -161,6 +189,7 @@ public partial class MainWindow
         state.Exiting = true;
         StateChanged -= RefreshFullscreen;
         state.Controls?.Dispose();
+        using var placement = new FullscreenPlacementScope(this, state);
         state.Motion?.Stop(clear: true, redraw: false);
         try
         {
@@ -168,9 +197,14 @@ public partial class MainWindow
             {
                 MinWidth = state.MinWidth;
                 MinHeight = state.MinHeight;
-                AppLayout.Visibility = Visibility.Visible;
-                PlayerLayout.Background = null;
-                state.Placement.Restore(new WindowInteropHelper(this).Handle, WindowState == WindowState.Minimized);
+                // A maximize can pass through the normal restore size first.
+                // Keep the controls collapsed until the final client size is known.
+                try { state.Placement.Restore(new WindowInteropHelper(this).Handle, WindowState == WindowState.Minimized); }
+                finally
+                {
+                    AppLayout.Visibility = Visibility.Visible;
+                    PlayerLayout.Background = null;
+                }
                 UpdateLayout();
             }
         }
