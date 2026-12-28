@@ -33,6 +33,25 @@ internal static class FullscreenMotion
     internal static double Smooth(double progress) => progress * progress * (3 - 2 * progress);
 }
 
+// The centered pop can start smaller than a maximized preview. Reuse its
+// curve, including the bounce, to animate the four preview margins to zero.
+internal sealed class FullscreenExpansion(Rectangle source, Rectangle preview)
+{
+    static readonly float initialScale = FullscreenMotion.Scale(0);
+    internal volatile float PresentedScale;
+
+    internal Rectangle Clip(int width, int height, float scale)
+    {
+        // On the original monitor the first frame is pixel exact. A different
+        // destination preserves the relative position, including at another DPI.
+        double remaining = Math.Clamp((1.0 - scale) / (1.0 - initialScale), 0, 1);
+        int X(int margin) => (int)Math.Round(margin * remaining * width / source.Width);
+        int Y(int margin) => (int)Math.Round(margin * remaining * height / source.Height);
+        return Rectangle.FromLTRB(X(preview.Left - source.Left), Y(preview.Top - source.Top),
+            width - X(source.Right - preview.Right), height - Y(source.Bottom - preview.Bottom));
+    }
+}
+
 // The UI window and the video draw use the same screen-space animation sample.
 internal sealed class FullscreenDockMotion(Rectangle window, Rectangle start, Rectangle target, int startDiameter,
     Action? notifyFrame = null)
@@ -120,10 +139,14 @@ internal sealed class FullscreenWindowPop
     internal bool RegionActive { get; private set; }
     internal int RegionUpdates { get; private set; }
 
-    internal FullscreenWindowPop(nint hwnd, Direct3DHost host, bool animateEntry)
+    internal FullscreenExpansion? Expansion { get; }
+    internal Rectangle? FirstEntryBounds { get; private set; }
+
+    internal FullscreenWindowPop(nint hwnd, Direct3DHost host, bool animateEntry, FullscreenExpansion? expansion)
     {
         this.hwnd = hwnd;
         this.host = host;
+        Expansion = expansion;
         applyQueuedDockFrame = ApplyQueuedDockFrame;
         if (animateEntry)
         {
@@ -233,12 +256,22 @@ internal sealed class FullscreenWindowPop
         if (!GetWindowRect(hwnd, out var bounds)) return;
         int width = bounds.Right - bounds.Left, height = bounds.Bottom - bounds.Top;
         if (width < 2 || height < 2) return;
-        float scale = FullscreenMotion.Scale(elapsed);
-        int x = (int)Math.Round(width * (1 - scale) / 2);
-        int y = (int)Math.Round(height * (1 - scale) / 2);
+        // Follow the last accepted video draw instead of revealing pixels
+        // ahead of the renderer. Keep the existing clock for cold startup.
+        float scale = Expansion?.PresentedScale ?? 0;
+        if (scale == 0) scale = FullscreenMotion.Scale(elapsed);
+        Rectangle clip;
+        if (Expansion != null) clip = Expansion.Clip(width, height, scale);
+        else
+        {
+            int x = (int)Math.Round(width * (1 - scale) / 2);
+            int y = (int)Math.Round(height * (1 - scale) / 2);
+            clip = Rectangle.FromLTRB(x, y, width - x, height - y);
+        }
         double remaining = 1 - Math.Clamp(elapsed / (double)FullscreenMotion.Duration, 0, 1);
         int diameter = Math.Max(2, (int)Math.Round(Math.Clamp(height * .085, 26, 96) * remaining));
-        ApplyRegion(Rectangle.FromLTRB(x, y, width - x, height - y), diameter);
+        if (ApplyRegion(clip, diameter) && FirstEntryBounds == null)
+            FirstEntryBounds = new Rectangle(bounds.Left + clip.Left, bounds.Top + clip.Top, clip.Width, clip.Height);
     }
 
     bool ApplyRegion(Rectangle clip, int diameter)

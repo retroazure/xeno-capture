@@ -165,6 +165,15 @@ public partial class MainWindow
 
     void EnterFullscreen(FullscreenSession state, bool animate)
     {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        FullscreenExpansion? expansion = null;
+        if (animate && state.WasMaximized && state.Landing is { } preview)
+        {
+            // Read the monitor before restoring the normal window, which may
+            // have last been positioned on another display.
+            var source = Screen.FromHandle(hwnd).Bounds;
+            if (source.Contains(preview)) expansion = new FullscreenExpansion(source, preview);
+        }
         fullscreen = state;
         HideWindowDock(this, EventArgs.Empty);
         FeedbackPopup.IsOpen = false;
@@ -177,7 +186,7 @@ public partial class MainWindow
         // Leave it attached so Windows never paints a temporary system frame.
         FitFullscreen();
         StateChanged += RefreshFullscreen;
-        state.Motion = new FullscreenWindowPop(new WindowInteropHelper(this).Handle, embeddedPreview, animate);
+        state.Motion = new FullscreenWindowPop(hwnd, embeddedPreview, animate, expansion);
         state.Controls = new FullscreenExitControl(this, embeddedPreview,
             () => PostUi(() => fullscreen == state ? ToggleFullscreen() : Task.CompletedTask),
             () => state.Motion.RegionActive, () => MotionEnabled);
@@ -255,7 +264,7 @@ public partial class MainWindow
                     bool full = fullscreen != null;
                     embeddedPreview.EdgeSmoothing = full && FullscreenEdgeSmoothing.IsChecked == true;
                     embeddedPreview.SteadyFullscreenPacing = full && SelectedSteadyFullscreenPacing;
-                    embeddedPreview.ResumeAfterLayout(full, MotionEnabled);
+                    embeddedPreview.ResumeAfterLayout(full, MotionEnabled, fullscreen?.Motion?.Expansion);
                     lock (frameGate) { if (latest != null) embeddedPreview.Submit(latest); }
                     if (discoverHardware && IsActive)
                     {

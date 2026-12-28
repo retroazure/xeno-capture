@@ -191,11 +191,12 @@ internal sealed partial class Direct3DHost : HwndHost
     readonly PreviewRendererWarmup? warmup;
     volatile bool isFullscreen;
     bool animateNextEntry;
+    FullscreenExpansion? fullscreenExpansion;
     internal bool IsFullscreen => isFullscreen;
 
     // Called after the render loop has acknowledged PauseForLayoutAsync.
     // The existing HWND and swap chain stay attached, including across monitors.
-    internal void ResumeAfterLayout(bool fullscreen, bool animate)
+    internal void ResumeAfterLayout(bool fullscreen, bool animate, FullscreenExpansion? expansion)
     {
         UpdateSize();
         lock (gate)
@@ -203,6 +204,7 @@ internal sealed partial class Direct3DHost : HwndHost
             if (stopping) return;
             isFullscreen = fullscreen;
             animateNextEntry = fullscreen && animate;
+            fullscreenExpansion = animateNextEntry ? expansion : null;
             Volatile.Write(ref fullscreenEntryStarted, 0);
             Volatile.Write(ref fullscreenDock, null);
             active = true;

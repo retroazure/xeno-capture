@@ -412,13 +412,15 @@ internal sealed partial class Direct3DHost
             Renderer.DisablePhaseQueueForDiagnostics = host.DiagnosticSerialPhases;
             Renderer.Dlss = host.Dlss;
             if (updateAi) Renderer.AiVideo = ActiveAiSettings();
-            Renderer.Resize(Volatile.Read(ref host.pixelWidth), Volatile.Read(ref host.pixelHeight));
+            int width = Volatile.Read(ref host.pixelWidth), height = Volatile.Read(ref host.pixelHeight);
+            Renderer.Resize(width, height);
             Renderer.EdgeSmoothing = host.EdgeSmoothing;
             Renderer.RetainFullscreenOutput = host.isFullscreen;
             if (entryAnimating)
             {
                 long started = host.FullscreenEntryStarted;
                 Renderer.PresentationScale = FullscreenMotion.Scale(started == 0 ? 0 : Clock.Now - started);
+                Renderer.PresentationBounds = host.fullscreenExpansion?.Clip(width, height, Renderer.PresentationScale);
             }
         }
         bool Present(PresentedFrame frame, bool restoreSource = false, bool docking = false)
@@ -448,6 +450,8 @@ internal sealed partial class Direct3DHost
             if (entryAnimating)
             {
                 host.StartFullscreenEntry(lastPresentedAt);
+                if (!docking && host.fullscreenExpansion is { } expansion)
+                    expansion.PresentedScale = Renderer.PresentationScale;
                 motionRedrawAt = lastPresentedAt + EntryRedrawInterval;
                 entryAnimating = Renderer.PresentationScale < 1;
             }

@@ -70,6 +70,18 @@ internal static class PreviewDiagnostics
         int topBar = (landing.Y * 1920 + landing.X + landing.Width / 2) * 4;
         if (docked[leftOutside] != 0 || docked[leftInside] != fitted[fullCenter] || docked[topBar] != 0 || docked[fullCenter] != 0)
             throw new InvalidOperationException("The landing viewport did not translate, clip and letterbox the fullscreen image.");
+        // Expanding from a maximized window starts at the same off-center,
+        // aspect-fitted image as the last frame of the reverse animation.
+        gpu.PresentationBounds = landing;
+        gpu.PresentationScale = UI.FullscreenMotion.Scale(0);
+        gpu.RedrawFullscreenMotion();
+        if (!docked.AsSpan().SequenceEqual(gpu.Readback()))
+            throw new InvalidOperationException("Maximized entry changed the starting image or its position.");
+        gpu.PresentationScale = 1;
+        gpu.RedrawFullscreenMotion();
+        if (!fitted.AsSpan().SequenceEqual(gpu.Readback()))
+            throw new InvalidOperationException("Maximized entry failed to restore the full image.");
+        gpu.PresentationBounds = null;
         Array.Fill(fullHd.Bytes, (byte)192, 0, fullHd.Width * fullHd.Height);
         gpu.Draw(fullHd, 0.25, dock: landing);
         byte[] live = gpu.Readback();

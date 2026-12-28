@@ -74,6 +74,7 @@ internal sealed unsafe partial class D3DPreview : IDisposable
     internal long TargetClears { get; private set; }
     public double LastUploadDrawMs { get; private set; }
     internal float PresentationScale { get; set; } = 1;
+    internal Rectangle? PresentationBounds { get; set; }
     PreparedOutput? fullscreenMotionOutput;
     internal bool EdgeSmoothing { get; set; }
     internal bool DiagnosticAiResampling { get; set; }
@@ -120,6 +121,7 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         if (target != null) throw new InvalidOperationException("The renderer already has a presentation target.");
 #endif
         PresentationScale = 1;
+        PresentationBounds = null;
         fullscreenMotionOutput = null;
         width = Math.Max(1, w); height = Math.Max(1, h);
 #if XENO_RUST
@@ -149,6 +151,7 @@ internal sealed unsafe partial class D3DPreview : IDisposable
     {
         // A resize can reuse a same-size NGX feature but must start new motion history.
         PresentationScale = 1;
+        PresentationBounds = null;
         dlssLastFrame = dlssLastRevision = 0;
         ClearAiInputCache();
         ResetAiStatus();
@@ -569,7 +572,9 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         ((delegate* unmanaged[Stdcall]<nint, uint, nint*, nint, void>)context.Slot(SetRenderTargetsSlot))(context.P, 1, &rt, 0);
         // Animate the final draw rectangle after the upscaler chooses its output size.
         bool transitioning = !docking && PresentationScale < 1;
-        if (transitioning)
+        if (transitioning && PresentationBounds is { } bounds)
+            viewport = FittedViewport(output.SourceWidth, output.SourceHeight, bounds);
+        else if (transitioning)
         {
             viewport.Width *= PresentationScale;
             viewport.Height *= PresentationScale;

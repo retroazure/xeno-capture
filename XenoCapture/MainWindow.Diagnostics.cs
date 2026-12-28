@@ -529,6 +529,14 @@ public partial class MainWindow
                     var surface = UI.FullscreenWindowPop.WindowBounds(video);
                     Require(surface == screen.Bounds, $"Expected full {screen.Bounds} for {state}, got {surface}.");
                     var motion = main.fullscreen!.Motion!;
+                    Require(!motion.RegionActive && motion.RegionUpdates > 3, $"The {state} entry did not animate and settle.");
+                    if (state == WindowState.Maximized)
+                    {
+                        Require(motion.Expansion is { PresentedScale: 1 } && motion.FirstEntryBounds is { } initial &&
+                            screen.Bounds.Contains(initial) && (!sameDisplay || initial == target),
+                            $"Maximized entry started at {motion.FirstEntryBounds} from {target} or did not finish expanding.");
+                    }
+                    else Require(motion.Expansion == null, "Normal entry lost its centered pop.");
                     int previousUpdates = motion.RegionUpdates;
                     var samples = new System.Collections.Generic.List<(long At, long Source)>(160);
                     var resumed = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -564,7 +572,7 @@ public partial class MainWindow
                     runs.Add(new
                     {
                         state = state.ToString(), sameDisplay,
-                        preview = target.ToString(), windowMoves = motion.DockWindowMoves,
+                        preview = target.ToString(), entry = motion.FirstEntryBounds?.ToString(), windowMoves = motion.DockWindowMoves,
                         screen.Bounds.Width, screen.Bounds.Height, hz = DisplayTiming.RefreshRateForDevice(screen.DeviceName),
                         presents = samples.Count, distinctFrames, durationMs = gaps.Sum(),
                         regionUpdates = motion.RegionUpdates - previousUpdates,
@@ -706,12 +714,16 @@ public partial class MainWindow
             Require(main.FullscreenButton.IsVisible, "The main window did not restore the fullscreen action.");
             if (main.MotionEnabled)
             {
-                Require(motionState.FirstDockBounds is { } start && start.Size != target!.Value.Size && motionState.LandingBounds == target,
-                    "The fullscreen window did not land on the embedded preview's desktop bounds.");
+                // Esc on the first maximized frame can reverse before any growth.
+                bool fromPreview = interruptEntry && window.WasMaximized && fullscreenBounds.Contains(target!.Value);
+                Require(motionState.FirstDockBounds is { } start && motionState.LandingBounds == target &&
+                    (fromPreview ? motionState.FirstEntryBounds == target && start.Contains(target!.Value) : start.Size != target!.Value.Size),
+                    $"Incorrect fullscreen return from {motionState.FirstDockBounds} to {motionState.LandingBounds}, expected {target}.");
                 Require(fullscreenBounds.Contains(target!.Value) ? motionState.DockWindowMoves == 0 : motionState.DockWindowMoves > 0,
                     "The fullscreen window moved unnecessarily or failed to travel to the destination display.");
             }
-            else Require(motionState.LandingBounds == null, "Reduced motion moved the fullscreen window.");
+            else Require(motionState.FirstEntryBounds == null && motionState.LandingBounds == null,
+                "Reduced motion moved the fullscreen window.");
             await main.DiagnosticDisconnect();
             return (shown, updates, exitUpdates, motionState.DockWindowMoves, player.RepeatedPresentations - beforeExit);
         }
