@@ -94,7 +94,7 @@ public partial class MainWindow
     FrameGenerationMode ConfiguredFrameGeneration => diagnosticFrameGenerationOverride ??
         FrameGenerationPolicy.FromSelection(PreviewFrameGeneration?.SelectedIndex ?? 0);
 
-    enum PlaybackMode { Custom, Instant, Balanced, Smooth }
+    enum PlaybackMode { Custom, Instant, Balanced, Smooth, Console30 }
     readonly record struct MotionSettings(FrameGenerationMode Generation, DuplicateMode Duplicates, bool Sync, bool Steady);
     MotionSettings? manualMotion;
     MotionSettings CurrentMotion => new(ConfiguredFrameGeneration, SelectedDuplicates, SelectedSourcePacing, SelectedSteadyFullscreenPacing);
@@ -114,14 +114,17 @@ public partial class MainWindow
             settings = new(preset.Generation, preset.Duplicates, preset.Sync != 0, preset.Steady != 0);
         }
 #else
-            settings = new(FrameGenerationMode.Off, profile == PlaybackMode.Instant ? DuplicateMode.Off : DuplicateMode.Automatic,
-                profile != PlaybackMode.Instant, profile == PlaybackMode.Smooth);
+            settings = profile == PlaybackMode.Console30
+                ? new(FrameGenerationMode.Vfg2x, DuplicateMode.HalfRate, true, false)
+                : new(FrameGenerationMode.Off, profile == PlaybackMode.Instant ? DuplicateMode.Off : DuplicateMode.Automatic,
+                    profile != PlaybackMode.Instant, profile == PlaybackMode.Smooth);
 #endif
 
         PreviewFrameGeneration.SelectedIndex = FrameGenerationPolicy.SelectionIndex(settings.Generation);
         DuplicateFrames.SelectedIndex = (int)settings.Duplicates;
         SourcePacingToggle.IsChecked = settings.Sync;
         SteadyFullscreenPacingToggle.IsChecked = settings.Steady;
+        SetConsoleOverrides(profile == PlaybackMode.Console30);
         ManualTiming.IsEnabled = custom;
         PreviewFrameGeneration.IsEnabled = custom && settings.Duplicates != DuplicateMode.OriginalsOnly;
         ProfileHint.Visibility = custom ? Visibility.Collapsed : Visibility.Visible;
@@ -130,10 +133,37 @@ public partial class MainWindow
             PlaybackMode.Instant => "Sync off. Tearing is possible. Choose Custom to edit motion.",
             PlaybackMode.Balanced => "Sync on. Early frames may wait up to 2 ms. Choose Custom to edit motion.",
             PlaybackMode.Smooth => "Fullscreen can hold early frames up to 13.5 ms. Choose Custom to edit motion.",
+            PlaybackMode.Console30 => "For 30 FPS games on a 60 FPS feed. Display sync on · DLSS M · Zero vectors. Choose Custom to restore your settings.",
             _ => ""
         };
         UpdateOptionSummaries();
         if (IsLoaded) SaveSettings();
+    }
+
+    // Only the console preset owns picture controls. Keep the original values
+    // separate so a save during playback never makes the overrides permanent.
+    sealed record ConsoleSettings(bool AiEnabled, PreviewUpscaler Upscaler, DlssSettings Dlss,
+        bool EdgeSmoothing, bool Warp, double Strength);
+    ConsoleSettings? beforeConsole;
+
+    void SetConsoleOverrides(bool active)
+    {
+        if (active == (beforeConsole != null)) return;
+        var settings = beforeConsole ?? new ConsoleSettings(SelectedAiVideo.Enabled, SelectedUpscaler,
+            SelectedDlss, FullscreenEdgeSmoothing.IsChecked == true, FrameWarpToggle.IsChecked == true, EffectStrength.Value);
+        beforeConsole = active ? settings : null;
+        if (active)
+            settings = new(false, PreviewUpscaler.Dlss, new DlssSettings(Model: 1, ScalingMotion: DlssMotion.Zero),
+                EdgeSmoothing: false, Warp: false, Strength: 1);
+
+        FrameWarpToggle.IsChecked = settings.Warp;
+        FullscreenEdgeSmoothing.IsChecked = settings.EdgeSmoothing;
+        EffectStrength.Value = settings.Strength;
+        ApplyDlssScaling(settings.Dlss);
+        PreviewUpscaling.SelectedIndex = (int)settings.Upscaler;
+        AiVideoToggle.IsChecked = settings.AiEnabled;
+        FrameWarpToggle.IsEnabled = AiVideoToggle.IsEnabled = DlssControls.IsEnabled = EffectStrengthControls.IsEnabled = !active;
+        UpdateUpscalingStatus();
     }
 
     void FrameGenerationChanged(object sender, SelectionChangedEventArgs e) => ApplyFrameGeneration();
@@ -319,7 +349,6 @@ public partial class MainWindow
                 ? Visibility.Collapsed : Visibility.Visible;
         if(embeddedPreview!=null)embeddedPreview.AiVideo=settings;
         if(AiVideoControls!=null)AiVideoControls.IsEnabled=settings.Enabled;
-        if(PreviewUpscaling!=null)PreviewUpscaling.IsEnabled=!settings.Enabled;
         UpdateUpscalingStatus();if(IsLoaded)SaveSettings();
     }
     PreviewUpscaler SelectedUpscaler => PreviewUpscaling?.SelectedIndex switch
@@ -369,6 +398,7 @@ public partial class MainWindow
     void UpdateUpscalingStatus()
     {
         bool aiEnabled = AiVideoToggle?.IsChecked == true;
+        if (PreviewUpscaling != null) PreviewUpscaling.IsEnabled = !aiEnabled && beforeConsole == null;
         bool temporal = SelectedUpscaler is PreviewUpscaler.Dlss or PreviewUpscaler.Dlaa;
         if (EffectStrengthControls != null)
             EffectStrengthControls.Visibility = aiEnabled || temporal || SelectedUpscaler == PreviewUpscaler.RtxVideo
@@ -380,7 +410,7 @@ public partial class MainWindow
             DlssResolutionControls.Visibility = SelectedUpscaler == PreviewUpscaler.Dlss ? Visibility.Visible : Visibility.Collapsed;
         bool performance = SelectedUpscaler == PreviewUpscaler.Performance && !aiEnabled;
         if (Sharpness != null) Sharpness.IsEnabled = !performance;
-        if (FullscreenEdgeSmoothing != null) FullscreenEdgeSmoothing.IsEnabled = !performance;
+        if (FullscreenEdgeSmoothing != null) FullscreenEdgeSmoothing.IsEnabled = !performance && beforeConsole == null;
         UpdateOptionSummaries();
         UpdatePlaybackStatus();
     }

@@ -51,7 +51,7 @@ extern "system" fn xeno_choices(saved: &Choices, capped: i32) -> Choices {
             2
         },
         model: bounded(saved.model, 5, 0),
-        profile: bounded(saved.profile, 3, 0),
+        profile: bounded(saved.profile, crate::motion::CONSOLE_30, 0),
     }
 }
 
@@ -118,6 +118,17 @@ extern "system" fn xeno_controls(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn playback_profile_round_trip() {
+        for (profile, expected) in [(-1, 0), (0, 0), (3, 3), (4, 4), (5, 0)] {
+            let saved = Choices {
+                profile,
+                ..Choices::default()
+            };
+            assert_eq!(xeno_choices(&saved, 0).profile, expected);
+        }
+    }
+
     #[test]
     fn disabled_generation_and_standalone_prediction_hide_warp() {
         for id in 0..30 {

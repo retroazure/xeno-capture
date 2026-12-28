@@ -10,7 +10,9 @@ namespace XenoCapture;
 public partial class MainWindow
 {
     bool phoneWindowPreview, phoneVolumeUpdating;
-    (bool AiEnabled, PreviewUpscaler Upscaler)? previewBeforePhone;
+    (bool AiEnabled, PreviewUpscaler Upscaler, bool ResumeConsole)? previewBeforePhone;
+    bool ResumeConsoleAfterPhone => previewBeforePhone is { ResumeConsole: true }
+        && PlaybackProfile.SelectedIndex == (int)PlaybackMode.Custom;
     AndroidUsbCaptureBackend? phoneAudioBackend;
     int? pendingPhoneVolume;
 
@@ -67,7 +69,11 @@ public partial class MainWindow
 
     void ApplyPhonePreviewDefaults()
     {
-        previewBeforePhone = (SelectedAiVideo.Enabled, SelectedUpscaler);
+        // A 60 Hz phone can deliver 60 different frames. Don't halve it for a console game.
+        bool console = PlaybackProfile.SelectedIndex == (int)PlaybackMode.Console30;
+        if (console) PlaybackProfile.SelectedIndex = (int)PlaybackMode.Custom;
+        Console30Profile.IsEnabled = false;
+        previewBeforePhone = (SelectedAiVideo.Enabled, SelectedUpscaler, console);
         AiVideoToggle.IsChecked = false;
         PreviewUpscaling.SelectedIndex = (int)PreviewUpscaler.Standard;
     }
@@ -75,9 +81,12 @@ public partial class MainWindow
     void RestorePreviewAfterPhone()
     {
         if (previewBeforePhone is not { } previous) return;
+        bool resume = ResumeConsoleAfterPhone;
         PreviewUpscaling.SelectedIndex = (int)previous.Upscaler;
         AiVideoToggle.IsChecked = previous.AiEnabled;
         previewBeforePhone = null;
+        Console30Profile.IsEnabled = true;
+        if (resume) PlaybackProfile.SelectedIndex = (int)PlaybackMode.Console30;
     }
 
     async Task ConnectPhoneUsb()

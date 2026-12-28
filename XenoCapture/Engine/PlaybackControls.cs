@@ -23,7 +23,7 @@ internal readonly record struct PlaybackChoices(int Resolution, int Bitrate, int
             Math.Max(0, Array.IndexOf(AiVideoSettings.Heights, First)),
             Math.Max(0, Array.IndexOf(AiVideoSettings.Heights, Second) - 2),
             Tier is >= 0 and <= 5 ? Tier : 1, Level is >= 1 and <= 4 ? Level - 1 : 2,
-            Model is >= 0 and <= (int)VideoModel.Game ? Model : 0, Profile is >= 1 and <= 3 ? Profile : 0);
+            Model is >= 0 and <= (int)VideoModel.Game ? Model : 0, Profile is >= 1 and <= 4 ? Profile : 0);
 #endif
     }
 

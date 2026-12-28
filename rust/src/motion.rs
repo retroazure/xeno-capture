@@ -106,8 +106,19 @@ struct Preset {
     sync: i32,
     steady: i32,
 }
+
+pub(crate) const CONSOLE_30: i32 = 4;
+
 #[unsafe(no_mangle)]
 extern "system" fn xeno_preset(id: i32) -> Preset {
+    if id == CONSOLE_30 {
+        return Preset {
+            generation: 20, // Vfg2x
+            duplicates: 2,  // HalfRate
+            sync: 1,
+            steady: 0,
+        };
+    }
     let sync = i32::from(id != 1);
     Preset {
         generation: 0,
@@ -120,6 +131,15 @@ extern "system" fn xeno_preset(id: i32) -> Preset {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn playback_presets_keep_their_ids_and_timing() {
+        let expected = [(0, 0, 0, 0), (0, 1, 1, 0), (0, 1, 1, 1), (20, 2, 1, 0)];
+        for (index, settings) in expected.into_iter().enumerate() {
+            let p = xeno_preset(index as i32 + 1);
+            assert_eq!((p.generation, p.duplicates, p.sync, p.steady), settings);
+        }
+    }
+
     #[test]
     fn cuts_stills_and_overload() {
         let mut budget = Budget {

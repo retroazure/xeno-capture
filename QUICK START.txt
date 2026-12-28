@@ -24,6 +24,10 @@ fullscreen. Keep the window unminimized while sharing.
 Under Output > Playback, choose Balanced for synced play or Instant for
 the shortest wait. Instant can tear. Try Smooth for uneven fullscreen pans.
 These profiles leave your picture settings alone and turn generation off.
+For a 30 FPS game on a 1080p60 feed, try 30 FPS · VFG 2× + DLSS.
+It needs NVIDIA VFG and DLSS. It syncs to the display and uses DLSS M
+with zero vectors for scaling. Avoid it for true 60 FPS games because
+it drops every other input frame before generating new ones.
 Choose Custom to restore your saved controls and edit frame generation.
 Open Motion & sync for duplicate removal and display sync.
 Xeno prefers YUY2 at the default resolution and frame rate. You can also
@@ -64,7 +68,8 @@ Close setup to let the preview retry. Choose VFG or an extra RTX
 model. Use VFG setup in the same spot to verify the installed files.
 
 EXPERIMENTAL AI UPSCALING (preview only, off by default)
-The app starts with Preview upscaling > Standard · Fast scaling.
+The app starts with Standard · Fast scaling unless the 30 FPS preset
+is selected. Switch to Custom to change upscaling in that case.
 Output > AI Video Super Resolution > enable the switch.
 Start with Standard or try High bitrate for clean HDMI game capture.
 Streaming offers Balanced and Ultra for compressed video. Deblur and

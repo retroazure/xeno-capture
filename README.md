@@ -37,16 +37,19 @@ Use **Feedback** in the top bar to control interface sounds and animations. Both
 
 **Sharing in Discord** — Choose the **Xeno Capture** app window when you start sharing. Press **F11** to fill the selected display with video. **Esc** or **F11** restores the same window to its previous position. Viewers can see the controls and any visible settings when you return to the preview. Keep the window unminimized while sharing.
 
-Choose **Fullscreen display** and **Playback** in Output. Start with **Balanced** for synchronized standard motion. Picture settings, audio and recording stay independent of these profiles.
+Choose **Fullscreen display** and **Playback** in Output. Start with **Balanced** for synchronized standard motion. Playback profiles leave audio and recording unchanged.
 
 | Playback | When to use it | Motion settings |
 | --- | --- | --- |
 | Instant | Prioritize the newest frame. Tearing is possible. | Sync off, all frames, generation off |
 | Balanced | Play with display sync and a short jitter allowance. | Sync on, automatic duplicate removal, generation off |
 | Smooth | Reduce uneven camera motion on a matching high-refresh display. Early frames may wait longer. | Balanced plus Steady fullscreen cadence |
+| 30 FPS · VFG 2× + DLSS | Play a 30 FPS game captured at 59.94 or 60 FPS, up to 1080p, with NVIDIA VFG and DLSS installed. | 60 → 30 FPS, VFG 2× targeting 60 FPS, display sync on, Steady and Frame Warp off |
 | Custom | Edit frame generation, duplicate removal and sync independently. | Restores your manual choices, including after a restart |
 
-Existing installations start in **Custom**. Selecting a preset temporarily locks the controls it sets. **Preview upscaling** stays available. Expand a group to adjust the details. Closing a group keeps its settings active.
+Selecting a preset temporarily locks the controls it sets. Only **30 FPS · VFG 2× + DLSS** changes the picture. It uses DLSS model M, zero vectors for scaling, the Quality hint, original input size and full effect strength. It turns off AI Video Super Resolution and extra fullscreen edge smoothing. Auto fits the preview or fullscreen display and uses DLAA when no enlargement is needed.
+
+Use **Custom** or **Balanced** for true 60 FPS games. The 30 FPS preset discards every other input frame and zero vectors can leave trails during fast turns. Choose **Custom** to restore your manual picture and motion settings. The console preset pauses during phone mirroring.
 
 - **Motion & sync** controls duplicate removal, display sync, steady fullscreen cadence and the selected generator’s motion and repair options.
 - **Picture & HUD** controls sharpness, effect strength, fullscreen smoothing and protection for text and overlays.
@@ -55,7 +58,7 @@ Existing installations start in **Custom**. Selecting a preset temporarily locks
 
 ## Experimental AI preview upscaling
 
-Xeno Capture starts with **Standard · Fast scaling** and **AI Video Super Resolution** off. Enable the AI switch under **Output** to choose a model.
+Xeno Capture starts with **Standard · Fast scaling** and **AI Video Super Resolution** off unless you saved **30 FPS · VFG 2× + DLSS**, which resumes with DLSS. To use an AI Video model, choose **Custom** and turn on the AI switch under **Output**.
 
 | Model | When to try it | Quality |
 | --- | --- | --- |

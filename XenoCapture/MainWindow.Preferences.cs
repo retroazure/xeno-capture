@@ -24,7 +24,9 @@ public partial class MainWindow
     }
 
     void ApplyStartupPreferences(Preferences settings) =>
-        ApplyPreferences(settings with { Upscaling = (int)PreviewUpscaler.Standard, AiEnabled = false });
+        ApplyPreferences(settings.PlaybackProfile == (int)PlaybackMode.Console30
+            ? settings
+            : settings with { Upscaling = (int)PreviewUpscaler.Standard, AiEnabled = false });
 
     static Preferences? ReadPreferences(string current, string legacy)
     {
@@ -62,6 +64,15 @@ public partial class MainWindow
         }
     }
 
+    void ApplyDlssScaling(DlssSettings dlss)
+    {
+        DlssPrescale.SelectedValue = dlss.Prescale;
+        DlssScalingMotion.SelectedIndex = (int)dlss.ScalingMotion;
+        DlssModel.SelectedIndex = dlss.Model;
+        DlssTarget.SelectedIndex = dlss.Target;
+        DlssQuality.SelectedIndex = dlss.Quality;
+    }
+
     void ApplyPreferences(Preferences settings)
     {
         var rows = new PlaybackChoices(settings.Resolution, settings.Bitrate, settings.HudArea, settings.HudRegions,
@@ -84,13 +95,9 @@ public partial class MainWindow
         EffectStrength.Value = Math.Clamp(settings.EffectStrength, 0, 1);
         var dlss = DlssSettings.Validate(settings.DlssModel, settings.DlssTarget, settings.DlssQuality,
             settings.DlssScalingMotion, settings.DlssGenerationMotion, settings.DlaaTarget, settings.DlssPrescale);
-        DlssPrescale.SelectedValue = dlss.Prescale;
-        DlssScalingMotion.SelectedIndex = (int)dlss.ScalingMotion;
+        ApplyDlssScaling(dlss);
         DlssGenerationMotion.SelectedIndex = (int)dlss.GenerationMotion;
-        DlssModel.SelectedIndex = dlss.Model;
-        DlssTarget.SelectedIndex = dlss.Target;
         DlaaTarget.SelectedIndex = dlss.DlaaTarget;
-        DlssQuality.SelectedIndex = dlss.Quality;
         DlssLite.IsChecked = settings.DlssLite;
         RefineEdges.IsChecked = settings.RefineEdges;
         RepairBorders.IsChecked = settings.RepairBorders;
@@ -129,7 +136,7 @@ public partial class MainWindow
     Preferences CurrentPreferences()
     {
         var aiVideo = SelectedAiVideo;
-        var dlss = SelectedDlss;
+        var dlss = beforeConsole?.Dlss ?? SelectedDlss;
         var motion = manualMotion ?? CurrentMotion;
         return new Preferences(
             Folder: folder,
@@ -138,10 +145,10 @@ public partial class MainWindow
             Resolution: OutputResolution.SelectedIndex,
             Bitrate: Bitrate.SelectedIndex,
             Sharpness: Sharpness.Value,
-            EffectStrength: EffectStrength.Value,
-            Upscaling: (int)(previewBeforePhone?.Upscaler ?? SelectedUpscaler),
+            EffectStrength: beforeConsole?.Strength ?? EffectStrength.Value,
+            Upscaling: (int)(beforeConsole?.Upscaler ?? previewBeforePhone?.Upscaler ?? SelectedUpscaler),
             Interpolation: (int)motion.Generation,
-            WarpWithGeneration: FrameWarpToggle.IsChecked == true,
+            WarpWithGeneration: beforeConsole?.Warp ?? FrameWarpToggle.IsChecked == true,
             MotionQuality: (int)SelectedMotionQuality,
             MediumFlowHeight: SelectedMediumFlow,
             DlssModel: dlss.Model, DlssTarget: dlss.Target, DlssQuality: dlss.Quality,
@@ -155,7 +162,7 @@ public partial class MainWindow
             SecondHeight: aiVideo.SecondHeight, SecondModel: SecondModel.SelectedIndex,
             DlssScalingMotion: (int)dlss.ScalingMotion, DlssGenerationMotion: (int)dlss.GenerationMotion,
             DuplicateFrames: (int)motion.Duplicates,
-            AiEnabled: previewBeforePhone?.AiEnabled ?? aiVideo.Enabled,
+            AiEnabled: beforeConsole?.AiEnabled ?? previewBeforePhone?.AiEnabled ?? aiVideo.Enabled,
             AiResolution: aiVideo.OutputHeight,
             AiQuality: aiVideo.Quality,
             AiModel: (int)aiVideo.Model,
@@ -165,10 +172,10 @@ public partial class MainWindow
             InterfaceSounds: SoundsToggle.IsChecked == true,
             InterfaceMotion: MotionToggle.IsChecked == true,
             FullscreenDisplayDevice: fullscreenDisplayDevice,
-            FullscreenEdgeSmoothing: FullscreenEdgeSmoothing.IsChecked == true,
+            FullscreenEdgeSmoothing: beforeConsole?.EdgeSmoothing ?? FullscreenEdgeSmoothing.IsChecked == true,
             SmoothSourcePacing: motion.Sync,
             SteadyFullscreenPacing: motion.Steady,
-            PlaybackProfile: PlaybackProfile.SelectedIndex);
+            PlaybackProfile: ResumeConsoleAfterPhone ? (int)PlaybackMode.Console30 : PlaybackProfile.SelectedIndex);
     }
 
     // Apply controls immediately, then commit a burst of edits in one atomic write.

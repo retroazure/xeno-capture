@@ -291,11 +291,13 @@
               <TextBlock Text="Playback" Margin="0,12,0,6" Style="{StaticResource Label}"/>
               <ComboBox x:Name="PlaybackProfile" SelectedIndex="0" SelectionChanged="PlaybackProfileChanged"
                         AutomationProperties.Name="Playback profile"
-                        ToolTip="Presets use standard motion and keep your picture settings. Choose Custom to restore your manual motion controls.">
+                        ToolTip="Choose Custom to restore your manual settings. Only the 30 FPS preset changes picture settings.">
                 <ComboBoxItem Content="Custom · Manual controls"/>
                 <ComboBoxItem Content="Instant · Lowest delay"/>
                 <ComboBoxItem Content="Balanced · Display sync"/>
                 <ComboBoxItem Content="Smooth · Steady fullscreen"/>
+                <ComboBoxItem x:Name="Console30Profile" Content="30 FPS · VFG 2× + DLSS"
+                              ToolTip="For 30 FPS games captured at 60 FPS. Requires NVIDIA VFG and DLSS. Avoid this preset for native 60 FPS games."/>
               </ComboBox>
               <TextBlock x:Name="ProfileHint" Visibility="Collapsed" Foreground="{DynamicResource Muted}"
                          Margin="0,6,0,0" FontSize="11" TextWrapping="Wrap"/>

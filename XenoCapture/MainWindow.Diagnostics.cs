@@ -178,8 +178,59 @@ public partial class MainWindow
             window.RestorePreviewAfterPhone();
             if (!window.SelectedAiVideo.Enabled || window.SelectedUpscaler != PreviewUpscaler.Enhanced)
                 throw new InvalidOperationException("Disconnect did not restore the previous upscaling settings.");
+            window.CheckConsoleProfile();
         }
         finally { await window.DiagnosticClose().WaitAsync(TimeSpan.FromSeconds(5)); }
+    }
+
+    void CheckConsoleProfile()
+    {
+        ApplyPreferences(CurrentPreferences() with
+        {
+            Interpolation = (int)FrameGenerationMode.Vfg3x, DuplicateFrames = (int)DuplicateMode.Automatic,
+            SmoothSourcePacing = false, WarpWithGeneration = true, FullscreenEdgeSmoothing = true,
+            AiEnabled = true, AiModel = (int)VideoModel.Game, AiResolution = 2160, EffectStrength = 0.6,
+            DlssModel = 2, DlssTarget = 2, DlssQuality = 1, DlssScalingMotion = 0, DlssPrescale = 4
+        });
+        var custom = CurrentPreferences();
+        var saved = custom with { PlaybackProfile = (int)PlaybackMode.Console30 };
+        void CheckActive()
+        {
+            if (embeddedPreview.FrameGeneration != FrameGenerationMode.Vfg2x || embeddedPreview.WarpWithGeneration
+                || embeddedPreview.Duplicates != DuplicateMode.HalfRate || !embeddedPreview.SmoothSourcePacing
+                || SelectedSteadyFullscreenPacing || PreviewFrameGeneration.IsEnabled || ManualTiming.IsEnabled)
+                throw new InvalidOperationException("30 FPS preset did not apply synchronized VFG 2×.");
+            var dlss = embeddedPreview.Dlss;
+            if (embeddedPreview.AiVideo.Enabled || embeddedPreview.Upscaler != PreviewUpscaler.Dlss
+                || dlss is not { Model: 1, Target: 0, Prescale: 0, Quality: 0, ScalingMotion: DlssMotion.Zero }
+                || dlss.Output(1920, 1080, 2560, 1440, false) != (2560, 1440)
+                || EffectStrength.Value != 1 || FullscreenEdgeSmoothing.IsChecked == true
+                || PreviewUpscaling.IsEnabled || AiVideoToggle.IsEnabled || DlssControls.IsEnabled)
+                throw new InvalidOperationException("30 FPS preset did not apply display-sized DLSS M.");
+            if (CurrentPreferences() != saved)
+                throw new InvalidOperationException("30 FPS preset overwrote a manual preference.");
+        }
+
+        PlaybackProfile.SelectedIndex = saved.PlaybackProfile;
+        CheckActive();
+        var serialized = DiagnosticSettingsJson;
+        PlaybackProfile.SelectedIndex = (int)PlaybackMode.Balanced;
+        if (!embeddedPreview.AiVideo.Enabled || !AiVideoToggle.IsEnabled || !DlssControls.IsEnabled)
+            throw new InvalidOperationException("A motion-only preset kept the console picture overrides.");
+        PlaybackProfile.SelectedIndex = (int)PlaybackMode.Custom;
+        if (CurrentPreferences() != custom) throw new InvalidOperationException("Preset cycling changed Custom.");
+
+        ApplyStartupPreferences(System.Text.Json.JsonSerializer.Deserialize<Preferences>(serialized)!);
+        CheckActive();
+        ApplyPhonePreviewDefaults();
+        if (Console30Profile.IsEnabled || embeddedPreview.Duplicates != DuplicateMode.Automatic
+            || embeddedPreview.Upscaler != PreviewUpscaler.Standard || CurrentPreferences() != saved)
+            throw new InvalidOperationException("Phone preview inherited or overwrote the console preset.");
+        RestorePreviewAfterPhone();
+        CheckActive();
+        PlaybackProfile.SelectedIndex = (int)PlaybackMode.Custom;
+        if (CurrentPreferences() != custom || !embeddedPreview.WarpWithGeneration || !embeddedPreview.AiVideo.Enabled)
+            throw new InvalidOperationException("Custom did not restore manual controls after restart.");
     }
 
     internal static async Task CheckAppearance(string folder)

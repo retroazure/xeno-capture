@@ -19,6 +19,12 @@ internal static class FrameGenerationDiagnostics
     public static async Task Run(string folder, bool soak = false)
     {
         Directory.CreateDirectory(folder);
+        if (Environment.GetCommandLineArgs().Contains("--profiles-only"))
+        {
+            await MainWindow.CheckPhonePreviewDefaults();
+            await File.WriteAllTextAsync(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(new { profiles = "PASS" }));
+            return;
+        }
         if (Environment.GetCommandLineArgs().Contains("--warp-pixels"))
         {
             await Task.Run(() => CheckFrameWarp(folder));
