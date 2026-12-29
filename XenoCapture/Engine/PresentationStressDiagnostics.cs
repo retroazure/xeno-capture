@@ -558,9 +558,27 @@ internal static class PresentationStressDiagnostics
             await Task.Delay(150);
             if (host.GeneratedPresentations != generated || restored != 1 || host.RepeatedPresentations != restored)
                 throw new InvalidOperationException("Warp did not settle on the real image after a stall.");
-            await Feed(7);
+            // Deliver the next capture between a prediction's draw and its
+            // release. The very next presentation must be that real capture.
+            using var replacement = FrameGenerationDiagnostics.Pattern(8 * 12);
+            replacement.Time = 8 * replacement.Duration;
+            var nextPresentation = new TaskCompletionSource<PresentedFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
+            void ObserveNext(PresentedFrame frame) => nextPresentation.TrySetResult(frame);
+            host.DiagnosticAfterWarpDraw = () =>
+            {
+                host.DiagnosticAfterWarpDraw = null;
+                host.FramePresented += ObserveNext;
+                host.Submit(replacement);
+            };
+            using var trigger = FrameGenerationDiagnostics.Pattern(7 * 12);
+            trigger.Time = 7 * trigger.Duration;
+            host.Submit(trigger);
+            var next = await nextPresentation.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            host.FramePresented -= ObserveNext;
+            if (next.Kind != PresentationKind.Source || next.Time != replacement.Time)
+                throw new InvalidOperationException("A stale warp was presented ahead of a newer source.");
             host.FrameGeneration = FrameGenerationMode.Off;
-            await Feed(8);
+            await Feed(9);
             long stopped = host.GeneratedPresentations;
             await Task.Delay(70);
             if (host.GeneratedPresentations != stopped || host.FrameGenerationActive)
@@ -616,6 +634,7 @@ internal static class PresentationStressDiagnostics
             await main.DiagnosticFullscreenOnDisplay(display.Bounds);
             var host = main.DiagnosticPreview!;
             int preparingFrames = 0;
+            host.DiagnosticSerialPhases = args.Contains("--serial-phases");
             if (args.Contains("--steady-pan")) main.DiagnosticSetSteadyFullscreenPacing(true);
             if (args.Contains("--warp-ai"))
             {
@@ -674,7 +693,6 @@ internal static class PresentationStressDiagnostics
             }
             if (args.Contains("--dlss-pan") || args.Contains("--dlaa-pan"))
             {
-                host.DiagnosticSerialPhases = args.Contains("--serial-phases");
                 if (args.Contains("--fixed-qhd")) main.DlssTarget.SelectedIndex = 1;
                 long before = main.DiagnosticPresented;
                 main.DiagnosticSelectUpscaler(args.Contains("--dlaa-pan") ? PreviewUpscaler.Dlaa : PreviewUpscaler.Dlss);
@@ -742,6 +760,31 @@ internal static class PresentationStressDiagnostics
             var generatedGaps = new List<long>(1440);
             long firstSource = 0, lastSource = 0;
             int sources = 0;
+            // Separate capture-side jitter from time spent in the renderer.
+            // A generated endpoint also includes its preceding interpolation phases.
+            var queued = new List<double>(720);
+            var render = new List<double>(720);
+            var submit = new List<double>(720);
+            var delivery = new List<double>(720);
+            var firstPhase = new List<double>(720);
+            long previousPair = 0;
+            void Measure(PresentationKind kind, long arrival, long latched, long submitting, long submitted)
+            {
+                if (arrival <= 0 || latched < arrival || submitting < latched) return;
+                lock (stamps)
+                {
+                    if (kind == PresentationKind.Interpolated && arrival != previousPair)
+                    {
+                        previousPair = arrival;
+                        firstPhase.Add((submitted - arrival) / 10000.0);
+                    }
+                    if (kind != PresentationKind.Source) return;
+                    queued.Add((latched - arrival) / 10000.0);
+                    render.Add((submitting - latched) / 10000.0);
+                    submit.Add((submitted - submitting) / 10000.0);
+                    delivery.Add((submitted - arrival) / 10000.0);
+                }
+            }
             void Record(PresentedFrame frame)
             {
                 lock (stamps)
@@ -780,11 +823,13 @@ internal static class PresentationStressDiagnostics
                     }
                 }
             }
+            host.DiagnosticSubmission = Measure;
             host.FramePresented += Record;
             host.DiagnosticDisplayFrame += RecordDisplay;
             try { await Task.Delay(12000); }
             finally
             {
+                host.DiagnosticSubmission = null;
                 host.FramePresented -= Record;
                 host.DiagnosticDisplayFrame -= RecordDisplay;
                 host.DiagnosticRepeat = null;
@@ -803,8 +848,11 @@ internal static class PresentationStressDiagnostics
                 return [values[values.Count / 2], values[(int)(values.Count * .95)]];
             }
             double[] sourceDraw, generatedDraw;
+            object latency;
             lock (stamps)
             {
+                latency = new { queued = Costs(queued), render = Costs(render), submit = Costs(submit),
+                    delivery = Costs(delivery), firstPhase = Costs(firstPhase) };
                 sourceDraw = Costs(sourceMs);
                 generatedDraw = Costs(generatedMs);
                 sourceGapP99 = Tail(sourceGaps);
@@ -833,7 +881,7 @@ internal static class PresentationStressDiagnostics
             var intervals = times.Zip(times.Skip(1), (a, b) => (b - a) / 10000.0).Order().ToArray();
             long? dropped = deviceClock && sources > 0 ? source.DeliveredBetween(firstSource, lastSource) - sources : null;
             return new { display.Bounds.Width, display.Bounds.Height, refreshHz = DisplayTiming.RefreshRate(host.Handle),
-                deviceClock, durationMs, sources, dropped, host.SteadyFullscreenPacing,
+                deviceClock, durationMs, sources, dropped, latency, host.SteadyFullscreenPacing,
                 sourceAgeP95Ms = ages.Length > 0 ? ages[(int)(ages.Length * .95)] : (double?)null,
                 consecutiveDisplaySamples = refreshSteps.Length,
                 displayRefreshP99 = refreshSteps.Length > 0 ? refreshSteps[(int)(refreshSteps.Length * .99)] : (uint?)null,

@@ -7,13 +7,32 @@ internal static class FrameWarpTiming
 {
     // Use spare refreshes only. Even on a slow source never project more
     // than one 60 Hz interval, or right up to an expected real capture.
-    internal static long Horizon(long period) => Math.Min(166_667, period * 4 / 5);
+    internal static long Horizon(long period) =>
+        period is >= 80_000 and <= 700_000 ? Math.Min(166_667, period * 4 / 5) : 0;
+
+    internal static bool ValidPair(long previous, long current, long period)
+    {
+        if (Horizon(period) == 0 || current <= previous) return false;
+        long gap = unchecked(current - previous);
+        return gap >= period - period / 8 && gap <= period + period / 8;
+    }
 
     internal static long Interval(long period, double hz)
     {
         if (period is < 80_000 or > 700_000 || !double.IsFinite(hz) || hz < 50) return 0;
         long interval = (long)Math.Round(10_000_000 / Math.Min(240, hz));
         return interval <= Horizon(period) ? interval : 0;
+    }
+
+    // Give the flip queue a little time to return its one credit before the
+    // next capture. Keep the motion sample and the source on the original clock.
+    internal static long Submission(long due, long previous, long interval, long period)
+    {
+        if (interval <= 0 || interval > period / 2 + 1 || previous <= 0 || previous >= due)
+            return due;
+        long advance = Math.Min(interval / 4, 15_000);
+        long room = Math.Max(0, due - previous - (interval - interval / 4));
+        return due - Math.Min(advance, room);
     }
 }
 
@@ -48,12 +67,14 @@ internal sealed unsafe partial class D3DPreview
         if (!HasInterpolationPair || fullscreenMotionOutput == null || previous == null ||
             previous.Time != framePreviousTime || previous.Layout != frame.Layout ||
             previous.FullRange != frame.FullRange || previous.Bt601 != frame.Bt601 ||
+            !FrameWarpTiming.ValidPair(framePreviousTime, frameCurrentTime, frameCurrentDuration) ||
+            frame.Duration <= 0 || previous.Duration <= 0 ||
             Math.Abs(previous.Duration - frame.Duration) > frame.Duration / 16 ||
             frame.IsExactVideoRepeatOf(previous)) return false;
 
         // A verified, uniform translation avoids the grid and readback
         // entirely. Require agreement in direction and speed across pairs.
-        warpPan = CameraPan.Detect(previous, frame);
+        warpPan = CameraPan.Detect(previous, frame, warp: true);
         if (warpPan != default) return ConsistentPan(oldPan, warpPan);
 
         // For perspective motion keep the prior backward field. Swap views
@@ -96,10 +117,16 @@ internal sealed unsafe partial class D3DPreview
             frameCurrentTime - framePreviousTime, FrameMotionConfidence, multiplier, CanGenerateMidpoint ? 1 : 0);
         lastFlowValid = flow != 0;
 #else
-        bool stable = CanGenerateMidpoint && frameCurrentDuration > 0 &&
-            Math.Abs(frameCurrentTime - framePreviousTime - frameCurrentDuration) <= frameCurrentDuration / 8;
-        bool flow = stable && VerifiedPan == default && FrameMotionConfidence >= .35;
-        if ((flow && lastFlowValid) || (stable && VerifiedPan != default && ConsistentPan(warpPan, VerifiedPan)))
+        bool stable = CanGenerateMidpoint && multiplier is >= 2 and <= 8 &&
+            FrameWarpTiming.ValidPair(framePreviousTime, frameCurrentTime, frameCurrentDuration);
+        bool flow = stable && VerifiedPan == default && FrameMotionConfidence is >= .35 and <= 1;
+        bool translation = stable && ConsistentPan(warpPan, VerifiedPan);
+        if (translation && warpPan == VerifiedPan)
+        {
+            int speed = Math.Abs(warpPan.X) + Math.Abs(warpPan.Y);
+            pairWarpLead = Math.Min(Math.Min(.5f / multiplier, 41_667f / frameCurrentDuration), 4f / speed);
+        }
+        else if ((flow && lastFlowValid) || translation)
         {
             // Lead every phase equally, including the real endpoint. Shifting
             // only intermediates alternates short and long motion steps.

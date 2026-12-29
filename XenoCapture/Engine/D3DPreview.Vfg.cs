@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -70,6 +71,9 @@ internal sealed unsafe partial class D3DPreview
     readonly long[] vfgRevisions = new long[2];
 #endif
     GpuSurface? vfgEstimate;
+    (long Pair, int Step, int Multiplier, int Model, int Flow)? preparedVfg;
+    double preparedVfgMs;
+    internal int PreparedVfgHits { get; private set; }
     internal bool UseVfg { get; set; }
     internal long VfgGenerated { get; private set; }
     internal int VfgSessionCreations { get; private set; }
@@ -169,7 +173,16 @@ internal sealed unsafe partial class D3DPreview
         clear(context.P, frameBackward!.Attachment.P, motion);
     }
 
-    bool TryVfg(int step, int multiplier)
+    // The estimate is private to the render thread. It uses no back buffer,
+    // so CUDA can run while DXGI still owns the preceding presentation.
+    internal void PrepareVfgPhase(int step, int multiplier)
+    {
+        if (UseVfg && CanGenerateMidpoint && vfgSession != 0 && VfgGenerated > 0 &&
+            !DisablePhaseQueueForDiagnostics && multiplier is >= 2 and <= 4 && step > 0 && step < multiplier)
+            TryVfg(step, multiplier, prepareOnly: true);
+    }
+
+    bool TryVfg(int step, int multiplier, bool prepareOnly = false)
     {
 #if XENO_RUST
         var plan = RustCore.xeno_model(MotionQuality, step, multiplier, MediumFlowHeight);
@@ -208,20 +221,31 @@ internal sealed unsafe partial class D3DPreview
                     vfgInputs[i] = new GpuSurface(this, frameWidth, frameHeight, true, 87);
                 vfgEstimate = new GpuSurface(this, frameWidth, frameHeight, true, 87);
             }
-            ClearPixelInputs();
-            ClearComputeBindings();
-            UnbindRenderTarget();
-#if !XENO_RUST
-            // NVOF and CUDA must not register the same texture. Keep a second
-            // GPU-only pair and copy each newly delivered input just once.
-            for (int i = 0; i < 2; i++)
+            var phase = (InterpolationPairRevision, step, multiplier, model, flow);
+            if (preparedVfg != phase)
             {
-                if (vfgRevisions[i] == frameRgbRevision[i]) continue;
-                CopyResource(vfgInputs[i]!.Texture, frameRgb[i]!.Texture);
-                vfgRevisions[i] = frameRgbRevision[i];
-            }
+                long started = prepareOnly ? Stopwatch.GetTimestamp() : 0;
+                preparedVfg = null;
+                ClearPixelInputs();
+                ClearComputeBindings();
+                UnbindRenderTarget();
+#if !XENO_RUST
+                // NVOF and CUDA must not register the same texture. Keep a second
+                // GPU-only pair and copy each newly delivered input just once.
+                for (int i = 0; i < 2; i++)
+                {
+                    if (vfgRevisions[i] == frameRgbRevision[i]) continue;
+                    CopyResource(vfgInputs[i]!.Texture, frameRgb[i]!.Texture);
+                    vfgRevisions[i] = frameRgbRevision[i];
+                }
 #endif
-            RunVfg(model, step, multiplier);
+                RunVfg(model, step, multiplier);
+                preparedVfgMs = prepareOnly ? Stopwatch.GetElapsedTime(started).TotalMilliseconds : 0;
+                preparedVfg = phase;
+            }
+            else if (!prepareOnly) PreparedVfgHits++;
+            if (prepareOnly) return true;
+            preparedVfg = null;
             ResolveNeuralDetail(vfgEstimate!, step, multiplier);
             VfgGenerated++;
             return true;
@@ -239,6 +263,7 @@ internal sealed unsafe partial class D3DPreview
 
     void ReleaseVfg()
     {
+        preparedVfg = null;
         if (loadingVfg is { } pending)
         {
             loadingVfg = null;

@@ -298,6 +298,12 @@ internal sealed partial class Direct3DHost
             if (interpolationStep == 0 && !entryAnimating && Renderer.HasInterpolationPair && !smoothHalfRate)
                 renderDue = cadenceDue + Math.Min(15_000, interval / 4);
 #endif
+            // Only prepare a live intermediate. The clock below still owns
+            // phase selection, expiry, cancellation and all Present calls.
+            if (Renderer.UseVfg && host.isFullscreen && host.SmoothSourcePacing && !entryAnimating &&
+                interpolationStep > 0 && interpolationStep < PairSteps && !smoothHalfRate &&
+                !host.DiagnosticSerialPhases && Clock.Now < cadenceDue)
+                Renderer.PrepareVfgPhase(interpolationStep, PairSteps);
             if (Clock.Now < renderDue)
             {
                 deadline!.WaitUntil(renderDue);

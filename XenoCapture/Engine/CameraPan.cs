@@ -2,14 +2,15 @@ using System;
 
 namespace XenoCapture.Engine;
 
-// Independent check for a uniform horizontal or vertical translation.
+// Independent check for a uniform translation. Warp also checks short diagonals.
 // Ignore ambiguous matches, small moving objects and repeating textures.
 internal readonly record struct CameraPan(int X, int Y)
 {
-    internal static CameraPan Detect(Packet? before, Packet after)
+    internal static CameraPan Detect(Packet? before, Packet after, bool warp = false)
     {
         int w = after.Width, h = after.Height;
-        if (before == null || w < 320 || h < 180 || before.Width != w || before.Height != h ||
+        if (before == null || w is < 320 or > 16384 || h is < 180 or > 16384 ||
+            !after.Layout.ValidSize(w, h) || before.Width != w || before.Height != h ||
             before.Layout != after.Layout || before.FullRange != after.FullRange || before.Bt601 != after.Bt601)
             return default;
         int stride = after.Layout.PixelStride();
@@ -51,6 +52,23 @@ internal readonly record struct CameraPan(int X, int Y)
                 candidate = axis == 0 ? new(delta, 0) : new(0, delta);
             }
         }
+        if (warp && best > 24)
+        {
+            int finalists = 0;
+            for (int y = -12; y <= 12; y++)
+            for (int x = -16; x <= 16; x++)
+            {
+                if (x == 0 || y == 0) continue;
+                int offset = (y * w + x) * stride;
+                if (Mismatches(a, b, positions, offset, 16, 4) >= 4) continue;
+                if (++finalists > 32) return default;
+                int misses = Mismatches(a, b, positions, offset);
+                if (misses >= best) { second = Math.Min(second, misses); continue; }
+                second = best;
+                best = misses;
+                candidate = new(x, y);
+            }
+        }
         if (best > 24 || second - best < 4) return default;
         return VerifyColor(before, after, candidate) ? candidate : default;
     }
@@ -89,15 +107,16 @@ internal readonly record struct CameraPan(int X, int Y)
         return true;
     }
 
-    static int Mismatches(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b, ReadOnlySpan<int> samples, int offset)
+    static int Mismatches(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b, ReadOnlySpan<int> samples, int offset,
+        int count = 512, int cutoff = 28)
     {
         int misses = 0;
         // Visit different parts of the picture first. Abandon unlikely
         // offsets early and require at least 95% agreement overall.
-        for (int i = 0; i < samples.Length; i++)
+        for (int i = 0; i < count; i++)
         {
             int p = samples[(i * 73) & (samples.Length - 1)];
-            if (Math.Abs(a[p] - b[p + offset]) > 4 && ++misses >= 28) break;
+            if (Math.Abs(a[p] - b[p + offset]) > 4 && ++misses >= cutoff) break;
         }
         return misses;
     }

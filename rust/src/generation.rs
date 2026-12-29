@@ -310,16 +310,27 @@ extern "system" fn xeno_warp_lead(
     multiplier: i32,
     can_generate: i32,
 ) -> f32 {
-    let stable = can_generate != 0 && period > 0 && delta.abs_diff(period) <= (period / 8) as u64;
-    let flow = stable && pan == Pan::default() && confidence >= 0.35;
-    let ready = (flow && *valid != 0) || (stable && pan.stable(*old));
-    *old = if stable { pan } else { Pan::default() };
-    *valid = i32::from(flow);
-    if ready && multiplier >= 2 {
-        (0.25 / multiplier as f32).min(25000.0 / period as f32)
+    let stable = can_generate != 0
+        && (2..=8).contains(&multiplier)
+        && (80_000..=700_000).contains(&period)
+        && delta.abs_diff(period) <= (period / 8) as u64;
+    let flow = stable && pan == Pan::default() && (0.35..=1.0).contains(&confidence);
+    let translation = stable && pan.stable(*old);
+    let lead = if translation && pan == *old {
+        // Two identical, colour-verified displacements. Apply one lead to
+        // every phase, never more than half a slot, 4.17 ms or four pixels.
+        let speed = pan.x.unsigned_abs() + pan.y.unsigned_abs();
+        (0.5 / multiplier as f32)
+            .min(41_667.0 / period as f32)
+            .min(4.0 / speed as f32)
+    } else if (flow && *valid != 0) || translation {
+        (0.25 / multiplier as f32).min(25_000.0 / period as f32)
     } else {
         0.0
-    }
+    };
+    *old = if stable { pan } else { Pan::default() };
+    *valid = i32::from(flow);
+    lead
 }
 
 #[cfg(test)]
@@ -531,6 +542,44 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn warp_limits_lead_and_rejects_bad_timing() {
+        let pan = Pan { x: 12, y: 0 };
+        let mut old = pan;
+        let mut flow = 0;
+        for n in 2..=8 {
+            let lead = xeno_warp_lead(&mut old, pan, &mut flow, 166667, 166667, 1.0, n, 1);
+            assert_eq!(lead, 0.5 / n as f32);
+        }
+        let fast = Pan { x: 96, y: 0 };
+        old = fast;
+        let lead = xeno_warp_lead(&mut old, fast, &mut flow, 166667, 166667, 1.0, 2, 1);
+        assert!(lead * 96.0 <= 4.0);
+        for (period, delta, n) in [(0, 0, 3), (166667, i64::MIN, 2), (166667, 166667, 9)] {
+            old = pan;
+            assert_eq!(
+                xeno_warp_lead(&mut old, pan, &mut flow, period, delta, 1.0, n, 1),
+                0.0
+            );
+            assert!(old == Pan::default());
+        }
+        old = Pan::default();
+        flow = 1;
+        for confidence in [f64::INFINITY, f64::NAN, 1.1] {
+            let lead = xeno_warp_lead(
+                &mut old,
+                Pan::default(),
+                &mut flow,
+                166667,
+                166667,
+                confidence,
+                2,
+                1,
+            );
+            assert_eq!((lead, flow), (0.0, 0));
+        }
+    }
+
     #[test]
     fn warp_stops_on_reversal_and_cut() {
         let mut old = Pan::default();

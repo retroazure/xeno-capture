@@ -388,6 +388,8 @@ internal sealed partial class Direct3DHost
 
             if (!CanShowPrediction(requested)) return true;
             long due = predictionDue;
+            long release = warp && host.isFullscreen && host.SmoothSourcePacing
+                ? FrameWarpTiming.Submission(due, lastPresentedAt, interval, contentFramePeriod) : due;
             long expires = warp
                 ? Math.Min(predictionArrival + contentFramePeriod - interval / 3, due + interval / 3)
                 : Math.Min(predictionEnd, due + interval / 2);
@@ -405,7 +407,7 @@ internal sealed partial class Direct3DHost
             {
                 long lead = warp ? interval / 4 :
                     Math.Clamp((long)(predictionDrawMs * 10_000) + 2_500, 2_500, Math.Min(15_000, interval / 4));
-                if (now < due - lead) { deadline!.WaitUntil(due - lead); return true; }
+                if (now < release - lead) { deadline!.WaitUntil(release - lead); return true; }
             }
             // A capture is already late here. Resolve motion and queue the draw
             // before its presentation time whenever the GPU has finished.
@@ -450,8 +452,13 @@ internal sealed partial class Direct3DHost
                 ? Renderer.RenderFrameWarp(Math.Max(due, Clock.Now) - predictionArrival, interval, host.Repair)
                 : Renderer.RenderPrediction(due - predictionArrival, interval, host.Sharpness, host.Upscaler);
             predictionDrawMs = Renderer.LastUploadDrawMs;
-            if ((recoveringGaps || warp) && Clock.Now < due) Renderer.SubmitPendingDraw();
-            while (Clock.Now < due && CanShowPrediction(requested)) deadline!.WaitUntil(due);
+            if (warp)
+            {
+                host.DiagnosticAfterWarpDraw?.Invoke();
+                if (!CanShowPrediction(requested)) return true;
+            }
+            if ((recoveringGaps || warp) && Clock.Now < release) Renderer.SubmitPendingDraw();
+            while (Clock.Now < release && CanShowPrediction(requested)) deadline!.WaitUntil(release);
             if (Clock.Now <= expires && CanShowPrediction(requested) && Present(frame))
             {
                 predictionShown = true;

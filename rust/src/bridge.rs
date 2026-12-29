@@ -61,7 +61,14 @@ extern "system" fn xeno_cadence(
 #[unsafe(no_mangle)]
 extern "system" fn xeno_pan(a: &Frame, b: &Frame) -> Pan {
     match (a.image(), b.image()) {
-        (Some(a), Some(b)) => a.detect_pan(&b),
+        (Some(a), Some(b)) => a.detect_pan(&b, false),
+        _ => Pan::default(),
+    }
+}
+#[unsafe(no_mangle)]
+extern "system" fn xeno_warp_pan(a: &Frame, b: &Frame) -> Pan {
+    match (a.image(), b.image()) {
+        (Some(a), Some(b)) => a.detect_pan(&b, true),
         _ => Pan::default(),
     }
 }

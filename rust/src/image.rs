@@ -124,7 +124,7 @@ impl<'a> Image<'a> {
         }
         true
     }
-    pub fn detect_pan(&self, next: &Self) -> Pan {
+    pub fn detect_pan(&self, next: &Self, warp: bool) -> Pan {
         if self.w < 320 || self.h < 180 || !self.compatible(next) {
             return Pan::default();
         }
@@ -143,6 +143,18 @@ impl<'a> Image<'a> {
         if moving < 192 {
             return Pan::default();
         }
+        let mismatches = |samples: &[usize], offset: isize, cutoff: usize| {
+            let mut misses = 0;
+            for &p in samples {
+                if self.data[p].abs_diff(next.data[p.wrapping_add_signed(offset)]) > 4 {
+                    misses += 1;
+                    if misses >= cutoff {
+                        break;
+                    }
+                }
+            }
+            misses
+        };
         let mut best = 28;
         let mut second = 28;
         let mut candidate = Pan::default();
@@ -153,16 +165,7 @@ impl<'a> Image<'a> {
             // Still test every signed offset on both axes.
             for delta in (1..=range as i32).flat_map(|d| [d, -d]) {
                 let offset = delta as isize * step as isize;
-                let mut misses = 0;
-                let cutoff = second.min(best + 4);
-                for &p in &positions {
-                    if self.data[p].abs_diff(next.data[p.wrapping_add_signed(offset)]) > 4 {
-                        misses += 1;
-                        if misses >= cutoff {
-                            break;
-                        }
-                    }
-                }
+                let misses = mismatches(&positions, offset, second.min(best + 4));
                 if misses < best {
                     second = best;
                     best = misses;
@@ -176,6 +179,35 @@ impl<'a> Image<'a> {
                 }
                 if second < 4 {
                     return Pan::default();
+                }
+            }
+        }
+        if warp && best > 24 {
+            // The samples are at least 53 columns and 30 rows from the edge.
+            // Reject unlikely diagonals on a short prefix. Only an unambiguous
+            // full-grid match can advance to the independent colour check.
+            let mut finalists = 0;
+            for y in -12..=12 {
+                for x in -16..=16 {
+                    if x == 0 || y == 0 {
+                        continue;
+                    }
+                    let offset = (y * self.w as i32 + x) as isize * self.pitch as isize;
+                    if mismatches(&positions[..16], offset, 4) == 4 {
+                        continue;
+                    }
+                    finalists += 1;
+                    if finalists > 32 {
+                        return Pan::default();
+                    }
+                    let misses = mismatches(&positions, offset, second.min(best + 4));
+                    if misses < best {
+                        second = best;
+                        best = misses;
+                        candidate = Pan { x, y };
+                    } else {
+                        second = second.min(misses);
+                    }
                 }
             }
         }
@@ -448,6 +480,59 @@ mod tests {
         }
     }
     #[test]
+    fn repeating_diagonal_texture_has_no_unique_motion() {
+        let mut a = vec![128; 320 * 180 * 3 / 2];
+        let mut b = a.clone();
+        for i in 0..320 * 180 {
+            let x = i % 320;
+            let y = i / 320;
+            a[i] = ((x % 8) * 32 + (y % 8) * 4) as u8;
+            b[i] = (((x + 3) % 8) * 32 + ((y + 4) % 8) * 4) as u8;
+        }
+        let before = Image::new(&a, 320, 180, 1).unwrap();
+        let after = Image::new(&b, 320, 180, 1).unwrap();
+        assert_eq!(before.detect_pan(&after, true), Pan::default());
+    }
+
+    #[test]
+    fn diagonal_prediction_requires_unique_matching_pixels_and_chroma() {
+        const W: usize = 320;
+        const H: usize = 180;
+        for (layout, stride, size) in [(0, 4, W * H * 4), (1, 1, W * H * 3 / 2), (2, 2, W * H * 2)]
+        {
+            let mut a = vec![128; size];
+            let mut b = a.clone();
+            let mut seed = 41_u32;
+            for y in 0..H - 12 {
+                for x in 16..W {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    let channel = usize::from(layout == 0);
+                    let i = (y * W + x) * stride + channel;
+                    let j = ((y + 12) * W + x - 16) * stride + channel;
+                    a[i] = (seed >> 24) as u8;
+                    b[j] = a[i];
+                }
+            }
+            let before = Image::new(&a, W as i32, H as i32, layout).unwrap();
+            let after = Image::new(&b, W as i32, H as i32, layout).unwrap();
+            assert_eq!(before.detect_pan(&after, false), Pan::default());
+            assert_eq!(before.detect_pan(&after, true), Pan { x: -16, y: 12 });
+            assert_eq!(after.detect_pan(&before, true), Pan { x: 16, y: -12 });
+            if layout == 1 {
+                b[W * H..].fill(0);
+            } else {
+                let channel = usize::from(layout == 2);
+                b.iter_mut()
+                    .skip(channel)
+                    .step_by(stride)
+                    .for_each(|v| *v = 0);
+            }
+            let cut = Image::new(&b, W as i32, H as i32, layout).unwrap();
+            assert_eq!(before.detect_pan(&cut, true), Pan::default());
+        }
+    }
+
+    #[test]
     fn pan_requires_color_agreement() {
         let mut a = vec![128; 320 * 180 * 3 / 2];
         let mut b = a.clone();
@@ -459,12 +544,12 @@ mod tests {
         }
         let before = Image::new(&a, 320, 180, 1).unwrap();
         assert_eq!(
-            before.detect_pan(&Image::new(&b, 320, 180, 1).unwrap()),
+            before.detect_pan(&Image::new(&b, 320, 180, 1).unwrap(), false),
             Pan { x: 9, y: 0 }
         );
         b[320 * 180..].fill(0);
         assert_eq!(
-            before.detect_pan(&Image::new(&b, 320, 180, 1).unwrap()),
+            before.detect_pan(&Image::new(&b, 320, 180, 1).unwrap(), false),
             Pan::default()
         );
     }

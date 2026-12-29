@@ -337,11 +337,11 @@
                 <ComboBoxItem Content="VFG Auto · Match display"
                               ToolTip="Choose up to 8× from the display and source rates. Reduce the multiplier if the GPU falls behind."/>
                 <ComboBoxItem Content="Frame Warp only · Experimental"
-                              ToolTip="Predict short camera movements between real frames on high-refresh displays. Uses video only. Fast turns and sudden stops can distort edges. Up to 1080p input."/>
+                              ToolTip="Generate motion between real frames without waiting for the next capture. Best on high-refresh displays. Fast turns and sudden stops can distort edges. Up to 1080p input."/>
               </ComboBox>
               <CheckBox x:Name="FrameWarpToggle" Content="Frame Warp · Experimental" Margin="0,8,0,0"
                         Visibility="Collapsed" Checked="FrameWarpChanged" Unchecked="FrameWarpChanged"
-                        ToolTip="Shift steady motion slightly ahead in the final display pass. Keeps your generator and frame rate. Sudden stops or moving text can distort."/>
+                        ToolTip="Shift steady motion slightly ahead while keeping your generator. Interpolation still waits for the next capture. For less delay, select Frame Warp only."/>
               <DockPanel Margin="0,6,0,0">
                 <Button x:Name="VfgSetupButton" DockPanel.Dock="Right" Content="Install VFG" Click="OpenVfxSetup"
                         Foreground="{DynamicResource Accent}" Background="{DynamicResource AccentSoft}"

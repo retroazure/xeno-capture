@@ -17,6 +17,7 @@ internal static unsafe partial class RustCore
     }
     [DllImport(Library)] internal static extern int xeno_cadence(ref Tracker state, in Frame frame, long time, long duration);
     [DllImport(Library)] internal static extern CameraPan xeno_pan(in Frame a, in Frame b);
+    [DllImport(Library)] internal static extern CameraPan xeno_warp_pan(in Frame a, in Frame b);
     [DllImport(Library)] static extern int xeno_same(in Frame a, in Frame b);
     [DllImport(Library)] internal static extern int xeno_cut(in Frame a, in Frame b);
     [DllImport(Library)] internal static extern int xeno_estimate(in Frame frame, int probe);
@@ -52,11 +53,12 @@ internal sealed class FrameCadenceTracker
 [StructLayout(LayoutKind.Sequential)]
 internal readonly record struct CameraPan(int X, int Y)
 {
-    internal static unsafe CameraPan Detect(Packet? before, Packet after)
+    internal static unsafe CameraPan Detect(Packet? before, Packet after, bool warp = false)
     {
         if (before == null || before.FullRange != after.FullRange || before.Bt601 != after.Bt601) return default;
         fixed (byte* a = before.Bytes, b = after.Bytes)
-            return RustCore.xeno_pan(new(a, before), new(b, after));
+            return warp ? RustCore.xeno_warp_pan(new(a, before), new(b, after))
+                : RustCore.xeno_pan(new(a, before), new(b, after));
     }
 }
 

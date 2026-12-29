@@ -31,6 +31,7 @@ internal sealed partial class Direct3DHost
         long lastCapturePeriod;
         long contentFramePeriod;
         long consumedArrival;
+        long diagnosticLatchedAt;
         long consumedDeadline;
         bool consumedReplacement;
         long lastPresentedAt;
@@ -367,6 +368,7 @@ internal sealed partial class Direct3DHost
                 if (host.stopping || !host.active) return null;
                 var packet = host.latest;
                 consumedArrival = host.latestArrival;
+                if (packet != null && host.DiagnosticSubmission != null) diagnosticLatchedAt = Clock.Now;
                 consumedDeadline = host.latestDeadline;
                 consumedReplacement = host.replacedPendingFrame;
                 host.latest = null;
@@ -429,6 +431,8 @@ internal sealed partial class Direct3DHost
         }
         bool Present(PresentedFrame frame, bool restoreSource = false, bool docking = false)
         {
+            var measure = host.DiagnosticSubmission;
+            long submitting = measure == null ? 0 : Clock.Now;
             bool accepted = Renderer.Present(allowBlocking: !docking && (frame.Kind == PresentationKind.Source || restoreSource),
                 syncInterval: !docking && host.SmoothSourcePacing ? 1u : 0u);
             host.LastSubmissionMs = Renderer.LastUploadDrawMs;
@@ -438,6 +442,7 @@ internal sealed partial class Direct3DHost
             PublishAiStatus();
             if (!accepted) return false;
             lastPresentedAt = Clock.Now;
+            measure?.Invoke(frame.Kind, consumedArrival, diagnosticLatchedAt, submitting, lastPresentedAt);
 #if XENO_RUST
             if (limitedMultiplier != 0 && !entryAnimating && !docking && host.FrameGenerationActive)
                 RustCore.xeno_delivery(ref pressure, lastPresentedAt, contentFramePeriod, limitedMultiplier,

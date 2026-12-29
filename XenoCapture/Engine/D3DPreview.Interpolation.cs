@@ -225,7 +225,7 @@ internal sealed unsafe partial class D3DPreview
             FrameStatistics stats = default;
             // A confirmed translation has independent luma and color checks.
             // Its warp still checks both endpoint colors per pixel on the GPU.
-            var pan = checkPan && batched ? CameraPan.Detect(frameLastDistinct, frame) : default;
+            var pan = checkPan && batched ? CameraPan.Detect(frameLastDistinct, frame, warp: warpMultiplier >= 2) : default;
             if (pan != default && UseVfg) SetVfgPanFlow(pan);
             if (pan == default && (compared || (timely && withinBudget)))
             {
@@ -507,7 +507,8 @@ internal sealed unsafe partial class D3DPreview
         RenderSource(new(source, null, frameWidth, frameHeight, ContentRevision: revision, RtxInput: rtxInput),
             sharpness, upscaler, frameRgb[framePrevious]!.View, frameRgb[frameCurrent]!.View,
             warpRemaining: kind == PresentationKind.Interpolated ? (multiplier - step) / (float)multiplier : null);
-        LastUploadDrawMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        // Account for work already done before the flip credit arrived.
+        LastUploadDrawMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds + (fromVfg ? preparedVfgMs : 0);
         // Rejected pairs keep the original cut timing at every output phase.
         long time = kind == PresentationKind.Interpolated
             ? framePreviousTime + (frameCurrentTime - framePreviousTime) * step / multiplier
@@ -520,6 +521,7 @@ internal sealed unsafe partial class D3DPreview
     }
     internal void DiscardInterpolationPair()
     {
+        preparedVfg = null;
         StartPairWarp(0);
         frameLastDistinct?.Dispose();
         frameLastDistinct = null;

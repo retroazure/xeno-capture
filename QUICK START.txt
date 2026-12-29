@@ -114,10 +114,10 @@ frame up to 13.5 ms. Steady can also time generated frames against this
 pattern. Choose Instant to skip these waits and turn generation off.
 
 EXPERIMENTAL FRAME GENERATION (preview only, off by default)
-Choose Custom, select a generator such as VFG 3x and tick Frame Warp
-below the list to shift steady motion slightly ahead. Untick it to keep
-the same generator without warping. To predict motion without a generator,
-select Frame Warp only at the end of the list.
+For the least added delay with generated frames, choose Custom and
+select Frame Warp only at the end of the Frame generation list.
+For interpolation, select a generator such as VFG 3x and tick Frame Warp
+to shift steady motion slightly ahead. This still needs the next capture.
 Start with 1080p60 input and display sync
 on a 120, 180 or 240 Hz display. It estimates movement from recent video
 without waiting for a future frame. It cannot read console input or

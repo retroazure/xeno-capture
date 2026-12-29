@@ -273,7 +273,12 @@ internal static class FrameGenerationDiagnostics
         Require(renderer.PrepareInterpolation(a) && !renderer.HasInterpolationPair &&
             renderer.PrepareInterpolation(b) && renderer.CanGenerateMidpoint, "Missing fresh VFG pair after resizing.");
         long count = renderer.VfgGenerated;
+        int hits = renderer.PreparedVfgHits;
+        renderer.PrepareVfgPhase(1, 2);
+        renderer.PrepareVfgPhase(1, 2);
+        Require(renderer.VfgGenerated == count, "VFG counted preparation as a rendered image.");
         renderer.RenderIntermediate(1, 2, 0, PreviewUpscaler.Standard);
+        Require(renderer.PreparedVfgHits == hits + 1, "The prepared VFG estimate was not consumed once.");
         Require(renderer.VfgSessionCreations == sessions && renderer.VfgGenerated == count + 1,
             "The same VFG model was reloaded or bypassed after a layout change.");
         using var center = Pattern(60, 1920, 1080);
@@ -292,7 +297,9 @@ internal static class FrameGenerationDiagnostics
                 Require(renderer.PrepareInterpolation(input, checkPan: true, warpMultiplier: 2), "VFG pan preparation failed.");
             }
             Require(renderer.VerifiedPan == new CameraPan(24, 0), "Expected a verified pan with VFG.");
+            renderer.PrepareVfgPhase(1, 3);
             var combined = renderer.RenderIntermediate(1, 2, 0, PreviewUpscaler.Standard);
+            Require(renderer.PreparedVfgHits == hits + 1, "VFG reused an estimate after the multiplier changed.");
             Require(combined.FromVfg && combined.Warped && renderer.VfgSessionCreations == sessions,
                 "VFG and warp did not share the original provider session.");
             using var target = Pattern(39, 1920, 1080);
@@ -1195,6 +1202,29 @@ internal static class FrameGenerationDiagnostics
         Require(FrameWarpTiming.Interval(period, 60) == 0 && FrameWarpTiming.Interval(period, 180) == 55_556 &&
             FrameWarpTiming.Interval(166_833, 239.76) == 41_708 && FrameWarpTiming.Interval(period, 500) == 41_667,
             "Warp target did not respect the display and source clocks.");
+        Require(FrameWarpTiming.ValidPair(0, 160_000, period) && FrameWarpTiming.ValidPair(0, 333_666, 333_666)
+            && !FrameWarpTiming.ValidPair(0, 220_000, period) && !FrameWarpTiming.ValidPair(1, 0, period)
+            && !FrameWarpTiming.ValidPair(long.MinValue, long.MaxValue, period)
+            && !FrameWarpTiming.ValidPair(0, 1, long.MaxValue), "Invalid motion history timing.");
+        foreach (double hz in new[] { 120, 144, 180, 239.76, 240 })
+        {
+            long interval = FrameWarpTiming.Interval(period, hz);
+            long due = 6 * interval;
+            long submission = FrameWarpTiming.Submission(due, due - interval, interval, period);
+            Require(submission < due && submission >= due - interval / 4 && submission >= due - 15_000 &&
+                submission == FrameWarpTiming.Submission(due, due - interval, interval, 166_833) &&
+                FrameWarpTiming.Submission(due, due - interval / 2, interval, period) == due &&
+                FrameWarpTiming.Submission(due, due - interval, interval, interval) == due,
+                $"Standalone prediction occupied a source slot at {hz} Hz.");
+            GeneratedDisplayTiming timing = default;
+            Require(timing.Release(due, interval, hz, due - interval) == due, "Warp used an unverified display clock.");
+            for (uint tick = 1; tick <= 5; tick++) timing.Observe(tick, tick * interval, hz);
+            long release = timing.Release(due, interval, hz, due - interval);
+            Require(release >= due - 9_000 && release < due &&
+                timing.Release(due, interval, hz, due - interval / 2) == due &&
+                timing.Release(20 * interval, interval, hz, due) == 20 * interval,
+                $"Standalone warp crowded the previous slot or used stale sync at {hz} Hz.");
+        }
         using var renderer = new D3DPreview(0, 640, 360);
         long time = 0;
         bool Feed(int shift, int vertical = 0, bool cut = false)
@@ -1225,6 +1255,8 @@ internal static class FrameGenerationDiagnostics
         var protectedImage = renderer.Readback();
         int center = (180 * 640 + 300) * 4;
         Require(protectedImage.AsSpan(center, 160).SequenceEqual(source.AsSpan(center, 160)), "Protected HUD moved.");
+        int edge = (180 * 640 + 359) * 4;
+        Require(protectedImage.AsSpan(edge, 32).SequenceEqual(source.AsSpan(edge, 32)), "Protected HUD leaked beyond its edge.");
         renderer.RedrawFullscreenMotion();
         Require(renderer.Readback().AsSpan().SequenceEqual(source), "Prediction contaminated the prepared source.");
         Require(!Feed(12) && !Feed(12) && !Feed(0, cut: true), "Extrapolated a reversal, still or cut.");
@@ -1235,9 +1267,11 @@ internal static class FrameGenerationDiagnostics
         double diagonalHeld = Error(renderer.Readback(), diagonal.Bytes);
         renderer.RenderFrameWarp(period / 2, period / 2, FrameRepair.None);
         double diagonalError = Error(renderer.Readback(), diagonal.Bytes);
-        Require(diagonalError < diagonalHeld * .8, $"Diagonal warp error {diagonalError:F2} vs hold {diagonalHeld:F2}.");
+        Require(diagonalError < diagonalHeld * .15, $"Diagonal warp error {diagonalError:F2} vs hold {diagonalHeld:F2}.");
+        time += period / 3;
+        Require(!Feed(12, 6) && !Feed(16, 8) && Feed(20, 10), "Warp history survived an irregular interval or failed to recover.");
         time += period * 2;
-        Require(!Feed(12, 6), "Warp history crossed a missing frame.");
+        Require(!Feed(24, 12), "Warp history crossed a missing frame.");
         var combined = CheckCombinedWarp(renderer, period);
         File.WriteAllText(Path.Combine(folder, "results.json"), JsonSerializer.Serialize(new
             { result = "PASS", held, warped, diagonalHeld, diagonalError, combined }));
@@ -1271,7 +1305,9 @@ internal static class FrameGenerationDiagnostics
                     shown.Time == time - period + period * step / 3, "Warp changed the phase schedule.");
             }
             else renderer.RenderCachedFrame(0, PreviewUpscaler.Standard, pairEndpoint: true);
-            using var expected = Pattern(12 + step * 4 + 1);
+            // 12 pixels per source, four per display slot. An exact translation
+            // advances every phase by half a slot, including the real endpoint.
+            using var expected = Pattern(12 + step * 4 + 2);
             var actual = renderer.Readback();
             errors.Add(Error(actual, expected.Bytes));
             Require(errors[^1] < .4, $"Incorrect phase {step} warp, error {errors[^1]:F3}.");
