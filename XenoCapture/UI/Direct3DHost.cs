@@ -101,6 +101,8 @@ internal sealed partial class Direct3DHost : HwndHost
     public AiVideoSettings AiVideo {get=>Volatile.Read(ref aiVideo);set{lock(gate){if(!stopping){Volatile.Write(ref aiVideo,AiVideoSettings.Validate(value));signal.Set();}}}}
     long vsrFeatureCreations;
     int vfgSessionCreations;
+    int completedSwitches;
+    internal int CompletedSwitches => Volatile.Read(ref completedSwitches);
     internal int VfgSessionCreations => Volatile.Read(ref vfgSessionCreations);
     internal long VsrFeatureCreations => Volatile.Read(ref vsrFeatureCreations);
     public bool AiVideoActive=>Volatile.Read(ref aiVideoActive);

@@ -83,7 +83,7 @@ internal sealed partial class Direct3DHost
             // even a one-pixel change outside the cadence sampler reaches the screen.
             bool automatic = duplicates == DuplicateMode.Automatic && requested == FrameGenerationMode.Off && !entryAnimating;
             var settings = automatic ? new SourceSettings(Volatile.Read(ref host.viewportChangedAt), frame.Duration,
-                host.Upscaler, host.Sharpness, Renderer.AiVideo, Renderer.Dlss, Renderer.EffectStrength,
+                effects.Upscaler, host.Sharpness, Renderer.AiVideo, Renderer.Dlss, Renderer.EffectStrength,
                 Renderer.RestoreAreas, Renderer.EdgeSmoothing) : default;
             var compared = automatic && settings == lastSourceSettings ? lastSource : null;
             if (compared != null && frame.IsExactVideoRepeatOf(compared))
@@ -240,12 +240,12 @@ internal sealed partial class Direct3DHost
                         Interlocked.Increment(ref host.skippedCaptureDuplicates);
                         return false;
                     }
-                    Renderer.RenderCachedFrame(host.Sharpness, host.Upscaler, retainForWarp: mode.Warp);
+                    Renderer.RenderCachedFrame(host.Sharpness, effects.Upscaler, retainForWarp: mode.Warp);
                     return true;
                 }
                 if (Renderer.HasInterpolationFrame) Renderer.ResetInterpolation();
             }
-            Renderer.Draw(source, host.Sharpness, host.Upscaler, compared);
+            Renderer.Draw(source, host.Sharpness, effects.Upscaler, compared);
             return true;
         }
 
@@ -377,7 +377,7 @@ internal sealed partial class Direct3DHost
                 // If the source stalls, settle on the last real image.
                 PrepareDraw();
                 if (warp) Renderer.RedrawFullscreenMotion();
-                else Renderer.RenderCachedFrame(host.Sharpness, host.Upscaler);
+                else Renderer.RenderCachedFrame(host.Sharpness, effects.Upscaler);
                 if (CanShowPrediction(requested))
                 {
                     Present(Renderer.CachedFrame with { Kind = PresentationKind.Repeated }, restoreSource: true);
@@ -450,7 +450,7 @@ internal sealed partial class Direct3DHost
             if (Clock.Now > expires || !CanShowPrediction(requested) || (warp && !Renderer.CanRedrawFullscreenMotion)) return true;
             var frame = warp
                 ? Renderer.RenderFrameWarp(Math.Max(due, Clock.Now) - predictionArrival, interval, host.Repair)
-                : Renderer.RenderPrediction(due - predictionArrival, interval, host.Sharpness, host.Upscaler);
+                : Renderer.RenderPrediction(due - predictionArrival, interval, host.Sharpness, effects.Upscaler);
             predictionDrawMs = Renderer.LastUploadDrawMs;
             if (warp)
             {

@@ -42,4 +42,47 @@ internal sealed unsafe partial class D3DPreview
         ((delegate* unmanaged[Stdcall]<nint, uint, nint*, nint, void>)context.Slot(SetRenderTargetsSlot))(context.P, 0, null, 0);
 
     int GetDeviceRemovalReason() => ((delegate* unmanaged[Stdcall]<nint, int>)device.Slot(39))(device.P);
+
+    Com? switchFence;
+    internal bool SwitchPending => switchFence != null;
+    internal int CompletedSwitches { get; private set; }
+
+    // The CUDA stream and the D3D11 draw sampling its result have different
+    // lifetimes. End the last draw before unregistering interop textures.
+    // Only the render thread touches this query. It never waits on the UI.
+    internal bool ReadyForEffectSwitch()
+    {
+        if (switchFence == null)
+        {
+            if (loadingVfg is { IsCompleted: false } || loadingEffect is { IsCompleted: false } ||
+                loadingSecond is { IsCompleted: false } || openingDlss is { IsCompleted: false } ||
+                loadingGenerator is { IsCompleted: false }) return false;
+            if (vfgSession == 0 && opticalFlowSession == 0 && videoEffect == 0 && secondEffect == 0 &&
+                rtxSession == 0 && dlssSession == 0 && generator == 0 && rifeSession == 0) return true;
+
+            Native.Hr(GetDeviceRemovalReason());
+            ClearPixelInputs();
+            ClearComputeBindings();
+            UnbindRenderTarget();
+            uint* desc = stackalloc uint[2] { 0, 0 }; // D3D11_QUERY_EVENT
+            nint query = 0;
+            Native.Hr(((delegate* unmanaged[Stdcall]<nint, uint*, nint*, int>)device.Slot(24))(device.P, desc, &query));
+            switchFence = new Com(query);
+            ((delegate* unmanaged[Stdcall]<nint, nint, void>)context.Slot(28))(context.P, query);
+            SubmitPendingDraw();
+        }
+        // GetData with no output checks completion without another flush.
+        int hr = ((delegate* unmanaged[Stdcall]<nint, nint, nint, uint, uint, int>)context.Slot(29))
+            (context.P, switchFence.P, 0, 0, 1);
+        Native.Hr(hr);
+        if (hr != 0)
+        {
+            Native.Hr(GetDeviceRemovalReason());
+            return false;
+        }
+        switchFence.Dispose();
+        switchFence = null;
+        CompletedSwitches++;
+        return true;
+    }
 }

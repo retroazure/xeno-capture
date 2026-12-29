@@ -33,8 +33,8 @@ internal sealed partial class Direct3DHost
 
         bool RecoverDelivery(bool losing)
         {
-            bool high = Renderer.UseVfg && !mediumVfg && host.MotionQuality == MotionQuality.High;
-            var ai = host.AiVideo;
+            bool high = Renderer.UseVfg && !mediumVfg && effects.MotionQuality == MotionQuality.High;
+            var ai = effects.AiVideo;
             bool heavy = realtimeAi == null && ai.Enabled && Renderer.AiVideoActive && ai.Model == VideoModel.HighBitrate &&
                 ai.Quality > 1 && !ai.DoubleSr;
             int delivered = monitoredPair == 0 ? -1 : lastGeneratedPair == monitoredPair ? 1 : 0;
@@ -91,12 +91,12 @@ internal sealed partial class Direct3DHost
                 multiplier = limitedMultiplier != 0 ? limitedMultiplier : selectedMultiplier;
                 return true;
             }
-            var settings = (refreshHz, candidatePeriod, host.Upscaler, host.AiVideo, host.MotionQuality, host.SmoothSourcePacing, host.Dlss, host.LiteGeneration, host.MediumFlowHeight);
+            var settings = (refreshHz, candidatePeriod, effects.Upscaler, effects.AiVideo, effects.MotionQuality, host.SmoothSourcePacing, effects.Dlss, effects.LiteGeneration, effects.MediumFlowHeight);
 #if XENO_RUST
             if (settings != highRateSettings)
             {
                 ResetDeliveryRecovery();
-                Renderer.AiVideo = host.AiVideo;
+                Renderer.AiVideo = effects.AiVideo;
                 Renderer.ResetGenerationBudget();
             }
 #endif
@@ -365,7 +365,7 @@ internal sealed partial class Direct3DHost
             PresentedFrame shown;
             if (intermediate)
             {
-                shown = Renderer.RenderIntermediate(interpolationStep, PairSteps, host.Sharpness, host.Upscaler);
+                shown = Renderer.RenderIntermediate(interpolationStep, PairSteps, host.Sharpness, effects.Upscaler);
                 if (interpolationStep == 1 && Renderer.UseVfg && Renderer.VfgGenerated > 0 &&
                     shown.Kind == PresentationKind.Interpolated)
                 {
@@ -376,7 +376,7 @@ internal sealed partial class Direct3DHost
             }
             else
             {
-                Renderer.RenderCachedFrame(host.Sharpness, host.Upscaler, pairEndpoint: interpolationStep == PairSteps);
+                Renderer.RenderCachedFrame(host.Sharpness, effects.Upscaler, pairEndpoint: interpolationStep == PairSteps);
                 shown = interpolationStep == PairSteps
                     ? Renderer.CachedFrame with { Warped = Renderer.PairWarpActive }
                     : Renderer.CachedFrame with { Kind = PresentationKind.Repeated };
@@ -445,9 +445,9 @@ internal sealed partial class Direct3DHost
 
             PrepareDraw();
             long featureCreations = Renderer.VsrFeatureCreations;
-            Renderer.RenderCachedFrame(host.Sharpness, host.Upscaler);
+            Renderer.RenderCachedFrame(host.Sharpness, effects.Upscaler);
             using var fresh = RefreshAfterAiStartup(featureCreations, contentFramePeriod);
-            if (fresh != null && PrepareInterpolation(fresh)) Renderer.RenderCachedFrame(host.Sharpness, host.Upscaler);
+            if (fresh != null && PrepareInterpolation(fresh)) Renderer.RenderCachedFrame(host.Sharpness, effects.Upscaler);
             Present(Renderer.CachedFrame);
             cadenceLead = FrameGenerationPolicy.CadenceLead(contentFramePeriod, multiplier, Renderer.FrameAnalysisMs);
             StartCadence(Math.Max(Clock.Now, consumedArrival + cadenceLead));
@@ -488,15 +488,15 @@ internal sealed partial class Direct3DHost
             lastCaptureWidth = packet.Width;
             lastCaptureHeight = packet.Height;
             lastCapturePeriod = packet.Duration;
-            Renderer.MotionQuality = host.MotionQuality;
+            Renderer.MotionQuality = effects.MotionQuality;
 #if XENO_RUST
             if (mediumVfg) Renderer.MotionQuality = MotionQuality.Medium;
 #endif
-            Renderer.MediumFlowHeight = host.MediumFlowHeight;
+            Renderer.MediumFlowHeight = effects.MediumFlowHeight;
             Renderer.UseRife = previousMode is FrameGenerationMode.Rife2x or FrameGenerationMode.Rife3x;
             Renderer.UseDlssGeneration = FrameGenerationPolicy.UsesDlss(previousMode);
             Renderer.UseVfg = FrameGenerationPolicy.UsesVfg(previousMode);
-            Renderer.LiteGeneration = host.LiteGeneration;
+            Renderer.LiteGeneration = effects.LiteGeneration;
             Renderer.Repair = host.Repair;
             long span = packet.Time - Renderer.CachedFrame.Time;
             bool checkPan = Renderer.UseVfg || previousMode is FrameGenerationMode.Auto or FrameGenerationMode.Adaptive2x

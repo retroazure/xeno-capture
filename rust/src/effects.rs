@@ -438,6 +438,16 @@ impl Session {
             }
         }
         let fresh = self.revision != v.pair;
+        let count = self.effects[v.model as usize].count;
+        if count != 0 && count != v.multiplier {
+            // SAFETY: the session owns this stream on the selected device.
+            // Finish the previous use before changing FrameMultiplier, with
+            // exclusive access to the session and no textures mapped.
+            unsafe {
+                check(22, (self.api.select)(self.ordinal))?;
+                check(28, (self.api.stream_wait)(self.stream))?;
+            }
+        }
         self.with_mapping(if fresh { 0 } else { 2 }, |s| {
             if fresh {
                 s.copy(0, v.previous as usize, false)?;

@@ -42,6 +42,13 @@ internal sealed partial class Direct3DHost
         long dockInterval;
         PresentedFrame lastMotionFrame;
 
+        // Latch the rendering options together. A UI event during a draw
+        // must never tear down the model supplying that draw's texture.
+        readonly record struct Effects(PreviewUpscaler Upscaler, AiVideoSettings AiVideo,
+            DlssSettings Dlss, MotionQuality MotionQuality, int MediumFlowHeight, bool LiteGeneration);
+        Effects effects;
+        bool haveEffects;
+
         readonly record struct CaptureSnapshot(bool Enabled, bool HasFrame, PixelLayout? Layout,
             long Duration, int Width, int Height);
 
@@ -128,12 +135,21 @@ internal sealed partial class Direct3DHost
 #endif
                 duplicates = host.Duplicates;
 
+                // A pending marker must cover the last GPU use. Finish it
+                // before a layout change or docking redraw can use the context.
+                var docking = Volatile.Read(ref host.fullscreenDock);
+                if ((!capture.Enabled || docking != null) && preview?.SwitchPending == true &&
+                    !preview.ReadyForEffectSwitch())
+                {
+                    host.signal.WaitOne(1);
+                    continue;
+                }
                 if (!capture.Enabled)
                 {
                     Suspend(requested);
                     continue;
                 }
-                if (Volatile.Read(ref host.fullscreenDock) is { } docking)
+                if (docking != null)
                 {
                     RenderFullscreenExit(docking);
                     continue;
@@ -142,15 +158,9 @@ internal sealed partial class Direct3DHost
                 // clock. The next display slot uses the freshest available image.
                 if (entryAnimating && host.fullscreenExpansion != null && WaitForMotionRedraw()) continue;
                 if (!EnsureRenderer(requested, capture)) continue;
+                if (!ApplyEffects(requested)) continue;
 
-                if (host.retryVfx)
-                {
-                    host.retryVfx = false;
-                    Renderer.RetryVideoEffects();
-                    ClearSourceHistory();
-                }
                 Renderer.LoadVideoEffectsInBackground = true;
-                UpdateFrameGenerationMode(requested);
                 Renderer.AiVideo = ActiveAiSettings();
                 PublishAiStatus();
 
@@ -187,6 +197,37 @@ internal sealed partial class Direct3DHost
             }
         }
 
+        bool ApplyEffects(FrameGenerationMode requested)
+        {
+            var next = new Effects(host.Upscaler, host.AiVideo, host.Dlss, host.MotionQuality,
+                host.MediumFlowHeight, host.LiteGeneration);
+            bool providerChanged = previousMode != requested || previousDuplicates != duplicates;
+            bool settingsChanged = haveEffects && next != effects;
+            bool retry = host.retryVfx;
+            if (Renderer.SwitchPending || (haveEffects && (providerChanged || settingsChanged || retry)))
+            {
+                if (!Renderer.ReadyForEffectSwitch())
+                {
+                    // Coalesce rapid selections. Keep the last presentation and
+                    // leave the newest capture replaceable while the GPU drains.
+                    host.signal.WaitOne(1);
+                    return false;
+                }
+            }
+            effects = next;
+            haveEffects = true;
+            UpdateFrameGenerationMode(requested);
+            if (retry)
+            {
+                host.retryVfx = false;
+                Renderer.RetryVideoEffects();
+            }
+            if ((providerChanged || settingsChanged || retry) && Renderer.HasInterpolationFrame)
+                Renderer.DiscardInterpolationPair();
+            if (!providerChanged && (settingsChanged || retry)) ResetFrameSchedule(requested);
+            return true;
+        }
+
         bool TryReadCapture(out CaptureSnapshot capture)
         {
             lock (host.gate)
@@ -214,8 +255,8 @@ internal sealed partial class Direct3DHost
         {
             if (host.warmup == null)
             {
-                Renderer.AiVideo = host.AiVideo;
                 Renderer.SuspendEnhancements();
+                haveEffects = false;
                 PublishAiStatus();
             }
             else
@@ -378,7 +419,7 @@ internal sealed partial class Direct3DHost
 
         Packet? RefreshAfterAiStartup(long previousCreations, long duration)
         {
-            if (!host.AiVideo.Enabled || Renderer.VsrFeatureCreations == previousCreations || Renderer.LastUploadDrawMs <= Math.Max(5, duration / 5000.0))
+            if (!effects.AiVideo.Enabled || Renderer.VsrFeatureCreations == previousCreations || Renderer.LastUploadDrawMs <= Math.Max(5, duration / 5000.0))
                 return null;
             lock (host.gate) { if (host.stopping || !host.active || host.latest == null) return null; }
             Renderer.CompleteAiWork();
@@ -403,7 +444,7 @@ internal sealed partial class Direct3DHost
 
         AiVideoSettings ActiveAiSettings()
         {
-            var requested = host.AiVideo;
+            var requested = effects.AiVideo;
 #if XENO_RUST
             if (realtimeAi != null && highRateSettings.Ai == requested) return realtimeAi;
 #endif
@@ -416,7 +457,7 @@ internal sealed partial class Direct3DHost
             Renderer.RestoreAreas = (host.RestoreHud ? host.Repair & FrameRepair.FixedAreas : FrameRepair.None)
                 | (host.ProtectHudText ? FrameRepair.Text : FrameRepair.None);
             Renderer.DisablePhaseQueueForDiagnostics = host.DiagnosticSerialPhases;
-            Renderer.Dlss = host.Dlss;
+            Renderer.Dlss = effects.Dlss;
             if (updateAi) Renderer.AiVideo = ActiveAiSettings();
             int width = Volatile.Read(ref host.pixelWidth), height = Volatile.Read(ref host.pixelHeight);
             Renderer.Resize(width, height);
@@ -501,6 +542,7 @@ internal sealed partial class Direct3DHost
             Volatile.Write(ref host.dlssFallbackReason, Renderer.DlssFallbackReason);
             Volatile.Write(ref host.vsrFeatureCreations, Renderer.VsrFeatureCreations);
             Volatile.Write(ref host.vfgSessionCreations, Renderer.VfgSessionCreations);
+            Volatile.Write(ref host.completedSwitches, Renderer.CompletedSwitches);
             Volatile.Write(ref host.aiVideoActive, Renderer.AiVideoActive);
             Volatile.Write(ref host.aiVideoStatus, Renderer.AiVideoStatus);
             Volatile.Write(ref host.aiVideoFallbackReason, Renderer.AiVideoFallbackReason);
@@ -566,7 +608,7 @@ internal sealed partial class Direct3DHost
             long drawAt = Clock.Now;
             long sampleTime = docking.NextPose(drawAt, dockInterval);
             var clip = docking.Sample(sampleTime).Clip;
-            if (next != null) Renderer.Draw(next, host.Sharpness, host.Upscaler, dock: clip);
+            if (next != null) Renderer.Draw(next, host.Sharpness, effects.Upscaler, dock: clip);
             else Renderer.RedrawFullscreenMotion(clip);
             var frame = next == null ? lastMotionFrame with { Kind = PresentationKind.Repeated }
                 : new PresentedFrame(next.Time, next.Duration);

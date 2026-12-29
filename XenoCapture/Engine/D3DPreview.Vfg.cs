@@ -264,17 +264,7 @@ internal sealed unsafe partial class D3DPreview
     void ReleaseVfg()
     {
         preparedVfg = null;
-        if (loadingVfg is { } pending)
-        {
-            loadingVfg = null;
-            _ = pending.ContinueWith(static task =>
-            {
-                if (task.IsCompletedSuccessfully) VfgApi.Instance.Destroy(task.Result);
-                else _ = task.Exception;
-            }, TaskScheduler.Default);
-        }
-        if (vfgSession != 0) VfgApi.Instance.Destroy(vfgSession);
-        vfgSession = 0;
+        ReleaseEffect(ref vfgSession, ref loadingVfg);
         for (int i = 0; i < 2; i++)
         {
             vfgInputs[i]?.Dispose();

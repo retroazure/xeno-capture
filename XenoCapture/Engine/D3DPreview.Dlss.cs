@@ -371,7 +371,8 @@ internal sealed unsafe partial class D3DPreview
             if (openingDlss is { } pending)
             {
                 openingDlss = null;
-                _ = pending.ContinueWith(static task =>
+                if (pending.IsCompletedSuccessfully) pending.Result.Dispose();
+                else _ = pending.ContinueWith(static task =>
                 {
                     if (task.IsCompletedSuccessfully) task.Result.Dispose();
                     else _ = task.Exception;

@@ -199,7 +199,7 @@ extern "system" fn xeno_slot(display: &Display, d: &Draw) -> Slot {
     // Keep three quarters of an interval between submissions when the
     // original deadline allows it.
     let locked_pan = full_rate && d.multiplier == 3 && d.verified != 0;
-    if locked_pan || (full_rate && d.multiplier == 4 && d.sync == 2) {
+    if full_rate && d.sync == 2 {
         release = prepare
             .max(d.previous.saturating_add(d.interval * 3 / 4))
             .min(release);
@@ -435,8 +435,12 @@ mod tests {
             let slot = xeno_slot(&Display::default(), &draw);
             assert!(slot.prepare <= slot.release && slot.release < draw.due);
             assert!(slot.release >= draw.previous + interval * 3 / 4);
-            draw.sync = 1;
             draw.verified = 0;
+            let mixed = xeno_slot(&Display::default(), &draw);
+            assert_eq!(mixed.locked_pan, 0);
+            assert!(mixed.release >= draw.previous + interval * 3 / 4);
+            assert!(mixed.prepare <= mixed.release && mixed.release < draw.due);
+            draw.sync = 1;
             assert_eq!(xeno_slot(&Display::default(), &draw).release, draw.due);
             draw.sync = 2;
             draw.hz = 144.0;

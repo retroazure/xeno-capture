@@ -521,6 +521,7 @@ internal sealed unsafe partial class D3DPreview
     }
     internal void DiscardInterpolationPair()
     {
+        fullscreenMotionOutput = null;
         preparedVfg = null;
         StartPairWarp(0);
         frameLastDistinct?.Dispose();

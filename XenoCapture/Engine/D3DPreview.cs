@@ -159,10 +159,7 @@ internal sealed unsafe partial class D3DPreview : IDisposable
         // change them. EnsureInterpolation still rebuilds on an input resize.
         if (FrameGenerationPolicy.UsesVfg(mode) && UseVfg && (vfgSession != 0 || loadingVfg != null)
             && VfgFailure == null && FrameGenerationFailure == null)
-        {
-            fullscreenMotionOutput = null;
             DiscardInterpolationPair();
-        }
         else ResetInterpolation();
     }
 #if XENO_RUST
@@ -719,9 +716,9 @@ internal sealed unsafe partial class D3DPreview : IDisposable
             ? count : null;
     }
 #endif
-    internal void RunLoadBatch(Packet frame, Com staging)
+    internal void RunLoadBatch(Packet frame, Com staging, int draws)
     {
-        for (int i = 0; i < 12; ++i)
+        for (int i = 0; i < draws; ++i)
         {
             frame.Time += 166_667;
             Draw(frame, 0, PreviewUpscaler.Enhanced);
@@ -748,6 +745,8 @@ internal sealed unsafe partial class D3DPreview : IDisposable
     public void Dispose()
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+        switchFence?.Dispose();
+        switchFence = null;
         if (context != null) UnbindRenderTarget();
         // Native NGX destruction waits for queued GPU work.
         ResetDlss();

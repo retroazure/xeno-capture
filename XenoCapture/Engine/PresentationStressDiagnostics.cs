@@ -46,6 +46,7 @@ internal static class PresentationStressDiagnostics
         void Stage(string text) => File.WriteAllText(Path.Combine(folder, "stage.txt"), text);
         if (Environment.GetCommandLineArgs().Contains("--gpu-load"))
         {
+            bool paced = Environment.GetCommandLineArgs().Contains("--paced-load");
             // Separate process so the exact same workload can accompany an
             // older executable. Limit both GPU queue depth and wall time.
             checks["load"] = await Task.Run(() =>
@@ -57,13 +58,17 @@ internal static class PresentationStressDiagnostics
                 renderer.Draw(frame, 0, PreviewUpscaler.Enhanced);
                 Stage("load ready");
                 var elapsed = Stopwatch.StartNew();
+                // Vary the size of each burst independently of the foreground
+                // build. Leave the original saturation test as the default.
+                int batch = !paced ? 12 : Environment.GetCommandLineArgs().Contains("--heavy-load") ? 6 : 3;
                 int draws = 0;
                 while (elapsed.ElapsedMilliseconds < 21_000)
                 {
-                    renderer.RunLoadBatch(frame, staging);
-                    draws += 12;
+                    renderer.RunLoadBatch(frame, staging, batch);
+                    draws += batch;
+                    if (paced) Thread.Sleep(1);
                 }
-                return new { draws, elapsedMs = elapsed.Elapsed.TotalMilliseconds };
+                return new { draws, paced, batch, elapsedMs = elapsed.Elapsed.TotalMilliseconds };
             });
             checks["result"] = "PASS";
             Save();
@@ -588,6 +593,46 @@ internal static class PresentationStressDiagnostics
         finally { await window.CloseAsync(); }
     }
 
+    static async Task<object> CheckEffectSwitches(MainWindow main, Direct3DHost host)
+    {
+        int started = host.CompletedSwitches;
+        int sessions = host.VfgSessionCreations;
+        async Task Switch(Action change, Func<bool> ready)
+        {
+            int before = host.CompletedSwitches;
+            change();
+            await WaitFor(() => host.CompletedSwitches > before);
+            var clock = Stopwatch.StartNew();
+            while (!ready())
+            {
+                if (host.AiVideoFallbackReason != null || clock.ElapsedMilliseconds > 15000)
+                    throw new InvalidOperationException(host.AiVideoFallbackReason ?? "Effect switch did not settle.");
+                await Task.Delay(10);
+            }
+            long shown = host.GeneratedPresentations;
+            await WaitFor(() => host.GeneratedPresentations >= shown + 8);
+        }
+
+        await WaitFor(() => host.GeneratedPresentations > 12);
+        await Switch(() => main.DiagnosticSelectUpscaler(PreviewUpscaler.Enhanced),
+            () => host.EnhancedUpscalingActive);
+        await Switch(() =>
+        {
+            main.AiModel.SelectedIndex = (int)VideoModel.HighBitrate;
+            main.DiagnosticSelectAiVideo(true, 1440, 2);
+        }, () => host.AiVideoActive);
+        await Switch(() => main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Vfg2x),
+            () => host.AiVideoActive && host.EffectiveFrameGenerationMultiplier == 2);
+        await Switch(() => main.DiagnosticSelectAiVideo(false), () => !host.AiVideoActive);
+        await Switch(() => main.DiagnosticSelectUpscaler(PreviewUpscaler.Standard),
+            () => !host.EnhancedUpscalingActive);
+        await Switch(() => main.DiagnosticSelectFrameGeneration(FrameGenerationMode.Vfg3x),
+            () => host.EffectiveFrameGenerationMultiplier == 3 && host.FrameGenerationStatus.Contains("NVIDIA VFG"));
+        if (host.VfgSessionCreations != sessions || host.AiVideoActive)
+            throw new InvalidOperationException("VFG reloaded or a retired upscaler stayed active.");
+        return new { switches = host.CompletedSwitches - started, sessions, host.FrameGenerationStatus };
+    }
+
     static async Task<object> MeasurePan(string folder)
     {
         var args = Environment.GetCommandLineArgs();
@@ -708,6 +753,8 @@ internal static class PresentationStressDiagnostics
             if (vfg != FrameGenerationMode.Off)
             {
                 await WaitFor(() => host.VfgSessionCreations > 0 && host.FrameGenerationStatus.Contains("NVIDIA VFG"));
+                if (args.Contains("--switch-effects") && vfg == FrameGenerationMode.Vfg3x)
+                    return await CheckEffectSwitches(main, host);
                 if (args.Contains("--vfg-switch"))
                 {
                     int sessions = host.VfgSessionCreations;

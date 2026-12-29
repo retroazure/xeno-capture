@@ -110,7 +110,8 @@ internal sealed unsafe partial class D3DPreview
         if (loading is { } pending)
         {
             loading = null;
-            _ = pending.ContinueWith(static task =>
+            if (pending.IsCompletedSuccessfully) VfgApi.Instance.Destroy(pending.Result);
+            else _ = pending.ContinueWith(static task =>
             {
                 if (task.IsCompletedSuccessfully) VfgApi.Instance.Destroy(task.Result);
                 else _ = task.Exception;
